@@ -11,18 +11,26 @@ const parentId = '22222222-2222-4222-8222-222222222222'
 const binId = '33333333-3333-4333-8333-333333333333'
 const newId = '44444444-4444-4444-8444-444444444444'
 const nestedId = '55555555-5555-4555-8555-555555555555'
+const oldNestedId = '66666666-6666-4666-8666-666666666666'
+
+type FolderState = {
+  name: string
+  parentId: string
+  files: Record<string, string>
+}
 
 describe('forced whole-app deployment over HTTP', () => {
   let server: http.Server
   let origin: string
   let present: boolean
-  let oldContents: string[]
   let newContents: string[]
+  let folders: Record<string, FolderState>
   let events: string[]
   let appStatus: number
   let fileStatus: number
   let recycleStatus: number
   let rootEtag: string | undefined
+  let currentRootEtag: string | undefined
   let folderStatus: number
   let collision: boolean
   let jobStatus: number
@@ -63,8 +71,22 @@ describe('forced whole-app deployment over HTTP', () => {
   beforeEach(async () => {
     ;(process as any).logger = new Logger(LogLevel.Off)
     present = true
-    oldContents = ['asset.txt:old', 'unrelated:keep only in recycle bin']
     newContents = []
+    folders = {
+      [rootId]: {
+        name: 'app',
+        parentId,
+        files: {
+          'asset.txt': 'old',
+          'sentinel.txt': 'keep only in recycle bin'
+        }
+      },
+      [oldNestedId]: {
+        name: 'nested',
+        parentId: rootId,
+        files: { 'deep.txt': 'old nested content' }
+      }
+    }
     events = []
     appStatus = 200
     fileStatus = 201
@@ -106,6 +128,7 @@ describe('forced whole-app deployment over HTTP', () => {
     typesStatus = 200
     recycleStatus = 200
     rootEtag = '"root-v1"'
+    currentRootEtag = undefined
     let recycled = false
     server = http.createServer((req, res) => {
       const chunks: Buffer[] = []
@@ -130,9 +153,10 @@ describe('forced whole-app deployment over HTTP', () => {
           }
           if (path === `${parentPath}/${targetName}` && present) {
             if (rootEtag) res.setHeader('ETag', rootEtag)
+            const activeId = folders[newId] ? newId : rootId
             return res.end(
               JSON.stringify({
-                id: recycled ? newId : rootId,
+                id: activeId,
                 name: targetName,
                 type: 'folder',
                 description: 'preserve me',
@@ -173,6 +197,9 @@ describe('forced whole-app deployment over HTTP', () => {
           )
         }
         if (url.pathname === `/folders/folders/${binId}/members`) {
+          const movedToBin =
+            folders[rootId]?.parentId === binId &&
+            folders[rootId]?.name === rootId
           res.statusCode = listStatus
           if (fullPageCount || exactFullPage) {
             const start = Number(url.searchParams.get('start'))
@@ -182,7 +209,7 @@ describe('forced whole-app deployment over HTTP', () => {
                 items:
                   start === 0
                     ? Array.from({ length: 100 }, (_, i) =>
-                        recycled && i === 99
+                        movedToBin && i === 99
                           ? { name: rootId, uri: `/folders/folders/${rootId}` }
                           : { name: `member-${i}`, uri: `/dummy/${i}` }
                       )
@@ -196,7 +223,7 @@ describe('forced whole-app deployment over HTTP', () => {
             JSON.stringify({
               items: collision
                 ? [{ name: rootId, uri: '/other' }]
-                : recycled && !hideMoved
+                : movedToBin && !hideMoved
                   ? [
                       {
                         name: rootId,
@@ -207,7 +234,8 @@ describe('forced whole-app deployment over HTTP', () => {
               ...(!omitListCount &&
                 !(recycled && omitCountAfterMove) && {
                   count:
-                    listCount ?? (collision || (recycled && !hideMoved) ? 1 : 0)
+                    listCount ??
+                    (collision || (movedToBin && !hideMoved) ? 1 : 0)
                 })
             })
           )
@@ -217,6 +245,10 @@ describe('forced whole-app deployment over HTTP', () => {
           url.pathname === `/folders/folders/${rootId}`
         ) {
           patchConditions.push(String(req.headers['if-match'] || ''))
+          if (currentRootEtag && req.headers['if-match'] !== currentRootEtag) {
+            res.statusCode = 412
+            return res.end('{}')
+          }
           if (hostileChallenge && patchConditions.length === 1) {
             res.statusCode = 403
             res.setHeader('x-csrf-header', 'if-match')
@@ -247,6 +279,8 @@ describe('forced whole-app deployment over HTTP', () => {
             res.statusCode = 400
             return res.end('{}')
           }
+          folders[rootId].name = patch.name
+          folders[rootId].parentId = binId
           present = false
           recycled = true
           return res.end(
@@ -264,6 +298,11 @@ describe('forced whole-app deployment over HTTP', () => {
             url.searchParams.get('parentFolderUri') ===
             `/folders/folders/${newId}`
           ) {
+            folders[nestedId] = {
+              name: JSON.parse(body).name,
+              parentId: newId,
+              files: {}
+            }
             res.statusCode = 201
             return res.end(
               JSON.stringify({
@@ -284,6 +323,13 @@ describe('forced whole-app deployment over HTTP', () => {
             return res.end('{}')
           }
           present = true
+          if (folderStatus === 201) {
+            folders[newId] = {
+              name: JSON.parse(body).name,
+              parentId,
+              files: {}
+            }
+          }
           res.statusCode = folderStatus
           return res.end(
             JSON.stringify({
@@ -341,6 +387,29 @@ describe('forced whole-app deployment over HTTP', () => {
             return res.end('{}')
           }
           newContents.push(body)
+          const destination = (url.searchParams.get('parentFolderUri') || '')
+            .split('/')
+            .pop()!
+          const filename = String(req.headers['content-disposition']).match(
+            /^filename="([^"]+)";$/
+          )?.[1]
+          const boundary = String(req.headers['content-type']).match(
+            /boundary=(?:"([^"]+)"|([^;]+))/
+          )
+          if (fileStatus === 201 && folders[destination]) {
+            const separator = body.indexOf('\r\n\r\n')
+            const end = boundary
+              ? body.indexOf(`\r\n--${boundary[1] || boundary[2]}`, separator)
+              : -1
+            if (!filename || separator < 0 || end < 0) {
+              res.statusCode = 400
+              return res.end('{}')
+            }
+            folders[destination].files[filename] = body.slice(
+              separator + 4,
+              end
+            )
+          }
           res.statusCode = fileStatus
           if (fileEtag) res.setHeader('ETag', fileEtag)
           return res.end(
@@ -871,7 +940,48 @@ describe('forced whole-app deployment over HTTP', () => {
     expect(moveBodies[0].name).toBe(rootId)
   })
 
-  it.each(['W/"root"', '"bad\tvalue"', '""'])(
+  it('moves the folder using the exact weak ETag returned by Viya', async () => {
+    rootEtag = 'W/"root-v1"'
+    const sasjs = new SASjs({
+      serverUrl: origin,
+      serverType: ServerType.SasViya,
+      appLoc: '/Public/app'
+    })
+    await sasjs.deployServicePack(
+      { members: [] },
+      undefined,
+      undefined,
+      'token',
+      true
+    )
+    expect(patchConditions).toEqual(['W/"root-v1"'])
+    expect(moveBodies[0].parentFolderUri).toBe(`/folders/folders/${binId}`)
+  })
+
+  it('stops without recreating when Viya rejects a stale weak ETag', async () => {
+    rootEtag = 'W/"root-v1"'
+    currentRootEtag = 'W/"root-v2"'
+    const sasjs = new SASjs({
+      serverUrl: origin,
+      serverType: ServerType.SasViya,
+      appLoc: '/Public/app'
+    })
+    await expect(
+      sasjs.deployServicePack(
+        { members: [] },
+        undefined,
+        undefined,
+        'token',
+        true
+      )
+    ).rejects.toThrow(/Recycle move failed or outcome unknown/)
+    expect(patchConditions).toEqual(['W/"root-v1"'])
+    expect(moveBodies).toEqual([])
+    expect(present).toBe(true)
+    expect(events.some((e) => e.startsWith('POST '))).toBe(false)
+  })
+
+  it.each(['*', 'W/root', 'w/"root"', 'W/""', '"bad\tvalue"', '""'])(
     'rejects unsafe ETag %s before moving',
     async (etag) => {
       rootEtag = etag
@@ -911,7 +1021,7 @@ describe('forced whole-app deployment over HTTP', () => {
         true
       )
     ).rejects.toThrow()
-    expect(events.some((e) => e.startsWith('PUT '))).toBe(false)
+    expect(events.some((e) => /^(PUT|PATCH|POST|DELETE) /.test(e))).toBe(false)
   })
 
   it.each([400, 502])(
@@ -1655,10 +1765,14 @@ describe('forced whole-app deployment over HTTP', () => {
       ).rejects.toThrow(/file.*name|member.*name/i)
       expect(events).toEqual([])
       expect(present).toBe(true)
-      expect(oldContents).toEqual([
-        'asset.txt:old',
-        'unrelated:keep only in recycle bin'
-      ])
+      expect(folders[rootId]).toEqual({
+        name: 'app',
+        parentId,
+        files: {
+          'asset.txt': 'old',
+          'sentinel.txt': 'keep only in recycle bin'
+        }
+      })
     }
   )
 
@@ -1740,17 +1854,47 @@ describe('forced whole-app deployment over HTTP', () => {
     })
     await sasjs.deployServicePack(
       {
-        members: [{ type: 'file', name: 'asset.txt', code: Buffer.from('new') }]
+        members: [
+          { type: 'file', name: 'asset.txt', code: Buffer.from('new') },
+          {
+            type: 'folder',
+            name: 'nested',
+            members: [
+              { type: 'file', name: 'new.txt', code: Buffer.from('new nested') }
+            ]
+          }
+        ]
       },
       undefined,
       undefined,
       'token',
       true
     )
-    expect(oldContents).toEqual([
-      'asset.txt:old',
-      'unrelated:keep only in recycle bin'
-    ])
+    expect(folders).toEqual({
+      [rootId]: {
+        name: rootId,
+        parentId: binId,
+        files: {
+          'asset.txt': 'old',
+          'sentinel.txt': 'keep only in recycle bin'
+        }
+      },
+      [oldNestedId]: {
+        name: 'nested',
+        parentId: rootId,
+        files: { 'deep.txt': 'old nested content' }
+      },
+      [newId]: {
+        name: 'app',
+        parentId,
+        files: { 'asset.txt': 'new' }
+      },
+      [nestedId]: {
+        name: 'nested',
+        parentId: newId,
+        files: { 'new.txt': 'new nested' }
+      }
+    })
     expect(events.filter((e) => e.startsWith('PUT /folders/folders/'))).toEqual(
       [`PUT /folders/folders/${rootId}`]
     )
@@ -1765,8 +1909,8 @@ describe('forced whole-app deployment over HTTP', () => {
     ])
     expect(
       events.filter((e) => e.startsWith('POST /folders/folders?'))
-    ).toHaveLength(1)
-    expect(newContents).toHaveLength(1)
+    ).toHaveLength(2)
+    expect(newContents).toHaveLength(2)
     expect(newContents[0]).toContain('new')
     expect(
       events.filter(

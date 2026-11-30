@@ -739,7 +739,7 @@ export class SASViyaApiClient {
       folder.type !== 'folder' ||
       folder.parentFolderUri !== `/folders/folders/${parent.id}` ||
       typeof existing.etag !== 'string' ||
-      !/^"[\x21\x23-\x7e\x80-\xff]+"$/.test(existing.etag)
+      !/^(W\/)?"[\x21\x23-\x7e\x80-\xff]+"$/.test(existing.etag)
     )
       throw new Error('Cannot safely identify deployment folder')
     const bin = requireFolder(
