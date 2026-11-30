@@ -21,7 +21,8 @@ browserSuite('browser Viya deployment over real HTTP', () => {
     redirect,
     challenge,
     dropUpload,
-    moved
+    moved,
+    rootEtag
   let nextId = 0,
     pending = new Map()
   const send = (method, params = {}, sessionId) =>
@@ -118,7 +119,7 @@ browserSuite('browser Viya deployment over real HTTP', () => {
             res.statusCode = 404
             return res.end('{}')
           }
-          res.setHeader('ETag', '"v1"')
+          res.setHeader('ETag', rootEtag)
           return res.end(
             JSON.stringify({
               id: folderId,
@@ -235,6 +236,7 @@ browserSuite('browser Viya deployment over real HTTP', () => {
     challenge = false
     dropUpload = false
     moved = false
+    rootEtag = '"v1"'
   })
   afterAll(async () => {
     if (socket) socket.close()
@@ -257,6 +259,15 @@ browserSuite('browser Viya deployment over real HTTP', () => {
     if (result.exceptionDetails) throw new Error(result.exceptionDetails.text)
     return result.result.value
   }
+  it('sends the exact weak folder ETag in the browser', async () => {
+    rootEtag = 'W/"v1"'
+    expect(await deploy()).toEqual({ ok: true })
+    const moves = requests.filter(
+      (r) => r.method === 'PUT' && r.url === `/folders/folders/${folderId}`
+    )
+    expect(moves).toHaveLength(1)
+    expect(moves[0].ifMatch).toBe('W/"v1"')
+  })
   it('uploads a file in a browser with bearer, session cookie and CSRF retry', async () => {
     challenge = true
     expect(await deploy()).toEqual({ ok: true })
