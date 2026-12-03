@@ -2,7 +2,25 @@ import SASjs from '../SASjs'
 import { ServerType } from '@sasjs/utils/types'
 import { RequestClient } from '../request/RequestClient'
 
+const isOldServer = (url: string) => {
+  try {
+    return new URL(url).origin === 'https://old.example'
+  } catch {
+    return false
+  }
+}
+
 describe('Viya server reconfiguration', () => {
+  it.each([
+    ['https://old.example/compute/contexts', true],
+    ['https://OLD.example:443/compute/contexts', true],
+    ['https://old.example.attacker.test/compute/contexts', false],
+    ['https://old.example@attacker.test/compute/contexts', false],
+    ['https://old.example:444/compute/contexts', false],
+    ['/compute/contexts', false]
+  ])('identifies the previous origin for %s', (url, expected) => {
+    expect(isOldServer(url)).toBe(expected)
+  })
   it.each([false, true])(
     'disposes old warm sessions on server replacement (in flight: %s)',
     async (delayed) => {
@@ -101,8 +119,7 @@ describe('Viya server reconfiguration', () => {
       )
       expect(
         get.mock.calls.some(
-          ([url, token]) =>
-            url.startsWith('https://old.example') && token === 'new-bearer'
+          ([url, token]) => isOldServer(url) && token === 'new-bearer'
         )
       ).toBe(false)
     } finally {
@@ -127,8 +144,7 @@ describe('Viya server reconfiguration', () => {
       )
       expect(
         get.mock.calls.some(
-          ([url, token]) =>
-            url.startsWith('https://old.example') && token === 'new-bearer'
+          ([url, token]) => isOldServer(url) && token === 'new-bearer'
         )
       ).toBe(false)
     } finally {

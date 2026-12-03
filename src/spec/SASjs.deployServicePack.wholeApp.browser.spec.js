@@ -18,7 +18,7 @@ const bundle = path.join(bundleDir, 'sasjs-adapter.js')
 const browserSuite =
   process.env.SASJS_BROWSER_DEPLOY_TEST === '1' ? describe : describe.skip
 browserSuite('browser Viya deployment over real HTTP', () => {
-  let origin, attacker, browser, socket, sid, directory
+  let origin, attacker, browser, socket, sid, directory, windowId
   let servers = [],
     requests = [],
     redirect,
@@ -307,6 +307,12 @@ browserSuite('browser Viya deployment over real HTTP', () => {
       if (r.result.value) break
       await new Promise((r) => setTimeout(r, 100))
     }
+    const window = await send(
+      'Runtime.evaluate',
+      { expression: 'globalThis' },
+      sid
+    )
+    windowId = window.result.objectId
   })
   beforeEach(() => {
     requests = []
@@ -338,17 +344,37 @@ browserSuite('browser Viya deployment over real HTTP', () => {
     if (result.exceptionDetails) throw new Error(result.exceptionDetails.text)
     return result.result.value
   }
+  // CDP carries fixture values as arguments, never as JavaScript source.
+  const callBrowser = async (functionDeclaration, ...values) => {
+    const result = await send(
+      'Runtime.callFunctionOn',
+      {
+        objectId: windowId,
+        functionDeclaration,
+        arguments: values.map((value) => ({ value })),
+        awaitPromise: true,
+        returnByValue: true
+      },
+      sid
+    )
+    if (result.exceptionDetails) throw new Error(result.exceptionDetails.text)
+    return result.result.value
+  }
+  it('passes browser fixture values as data, including quotes and newlines', async () => {
+    const value = `'); throw new Error('injected'); //\n"\\`
+    expect(await callBrowser('function (value) { return value }', value)).toBe(
+      value
+    )
+  })
   it.each(['SASVIYA', 'SASJS', 'SAS9'])(
     'rejects browser client_credentials before any request for %s',
     async (serverType) => {
-      const expression = `(async () => { const sas = new SASjs.default({serverUrl: location.origin, serverType: ${JSON.stringify(serverType)}}); try { await sas.request('test', null, {}, undefined, {grantType:'client_credentials', client:'id', secret:'secret', access_token:'supplied'}); return {ok:true} } catch (e) { return {ok:false, message:String(e.message)} } })()`
-      const result = await send(
-        'Runtime.evaluate',
-        { expression, awaitPromise: true, returnByValue: true },
-        sid
+      const result = await callBrowser(
+        `async function (serverType) { const sas = new SASjs.default({serverUrl: location.origin, serverType}); try { await sas.request('test', null, {}, undefined, {grantType:'client_credentials', client:'id', secret:'secret', access_token:'supplied'}); return {ok:true} } catch (e) { return {ok:false, message:String(e.message)} } }`,
+        serverType
       )
-      expect(result.result.value).toMatchObject({ ok: false })
-      expect(result.result.value.message).toMatch(/client_credentials.*Node/i)
+      expect(result).toMatchObject({ ok: false })
+      expect(result.message).toMatch(/client_credentials.*Node/i)
       expect(requests.filter((r) => r.url !== '/favicon.ico')).toEqual([])
     }
   )
@@ -361,13 +387,11 @@ browserSuite('browser Viya deployment over real HTTP', () => {
         target: '/ordinary-final',
         status: 302
       }
-      const expression = `(async () => { const sas = new SASjs.default({serverUrl: location.origin, serverType: ${JSON.stringify(serverType)}}); const client = sas.requestClient; try { const result = await client.get('/ordinary-redirect', 'legacy-bearer'); return {ok:true,status:result.status} } catch (e) { return {ok:false,error:String(e.message)} } })()`
-      const result = await send(
-        'Runtime.evaluate',
-        { expression, awaitPromise: true, returnByValue: true },
-        sid
+      const result = await callBrowser(
+        `async function (serverType) { const sas = new SASjs.default({serverUrl: location.origin, serverType}); const client = sas.requestClient; try { const result = await client.get('/ordinary-redirect', 'legacy-bearer'); return {ok:true,status:result.status} } catch (e) { return {ok:false,error:String(e.message)} } }`,
+        serverType
       )
-      expect(result.result.value).toEqual({ ok: true, status: 200 })
+      expect(result).toEqual({ ok: true, status: 200 })
       expect(
         requests.some(
           (r) =>
@@ -403,11 +427,9 @@ browserSuite('browser Viya deployment over real HTTP', () => {
     expect(requests.filter((r) => r.url !== '/favicon.ico')).toEqual([])
   })
   it('allows the legacy browser request serverUrl override', async () => {
-    const expression = `(async () => { const sas = new SASjs.default({serverUrl:location.origin,serverType:'SASJS'}); try { await sas.request('test',null,{serverUrl:${JSON.stringify(attacker)}},undefined,{access_token:'legacy'}); return {ok:true} } catch(e) { return {ok:false,error:String(e.message)} } })()`
-    await send(
-      'Runtime.evaluate',
-      { expression, awaitPromise: true, returnByValue: true },
-      sid
+    await callBrowser(
+      `async function (attacker) { const sas = new SASjs.default({serverUrl:location.origin,serverType:'SASJS'}); try { await sas.request('test',null,{serverUrl:attacker},undefined,{access_token:'legacy'}); return {ok:true} } catch(e) { return {ok:false,error:String(e.message)} } }`,
+      attacker
     )
     expect(
       requests.some((r) => r.host === 'attacker' && r.method === 'POST')
@@ -617,13 +639,11 @@ browserSuite('browser Viya deployment over real HTTP', () => {
         path: '/ordinary-job',
         target: `${attacker}/capture`
       }
-      const expression = `(async () => { localStorage.removeItem('accessToken'); localStorage.setItem('refreshToken','preserve-me'); document.cookie = ${JSON.stringify('session=; Max-Age=0; Path=/')}; if (${withCookie}) document.cookie = 'session=cookie-secret; Path=/'; const client = new SASjs.SasjsRequestClient(location.origin); try { await client.post('/ordinary-job', 'confidential-body-secret', undefined, 'text/plain'); return {ok:true} } catch (e) { return {ok:false, token:localStorage.getItem('refreshToken')} } })()`
-      const result = await send(
-        'Runtime.evaluate',
-        { expression, awaitPromise: true, returnByValue: true },
-        sid
+      const result = await callBrowser(
+        `async function (withCookie) { localStorage.removeItem('accessToken'); localStorage.setItem('refreshToken','preserve-me'); document.cookie = 'session=; Max-Age=0; Path=/'; if (withCookie) document.cookie = 'session=cookie-secret; Path=/'; const client = new SASjs.SasjsRequestClient(location.origin); try { await client.post('/ordinary-job', 'confidential-body-secret', undefined, 'text/plain'); return {ok:true} } catch (e) { return {ok:false, token:localStorage.getItem('refreshToken')} } }`,
+        withCookie
       )
-      expect(result.result.value).toEqual({ ok: true })
+      expect(result).toEqual({ ok: true })
       const posts = requests.filter((r) => r.url === '/ordinary-job')
       expect(posts).toHaveLength(1)
       expect(posts[0].body).toContain('body-secret')
@@ -649,13 +669,12 @@ browserSuite('browser Viya deployment over real HTTP', () => {
   it.each([false, true])(
     'legacy explicit cross-origin request sends the synthetic body (custom header=%s)',
     async (customHeader) => {
-      const expression = `(async () => { localStorage.removeItem('accessToken'); const client = new SASjs.SasjsRequestClient(location.origin); try { await client.post(${JSON.stringify(attacker + '/capture')}, 'confidential-browser-body', undefined, 'text/plain', ${customHeader ? "{'X-CSRF-Token':'csrf-secret'}" : '{}'}); return {ok:true} } catch (e) { return {ok:false} } })()`
-      const result = await send(
-        'Runtime.evaluate',
-        { expression, awaitPromise: true, returnByValue: true },
-        sid
+      const result = await callBrowser(
+        `async function (attacker, customHeader) { localStorage.removeItem('accessToken'); const client = new SASjs.SasjsRequestClient(location.origin); try { await client.post(attacker + '/capture', 'confidential-browser-body', undefined, 'text/plain', customHeader ? {'X-CSRF-Token':'csrf-secret'} : {}); return {ok:true} } catch (e) { return {ok:false} } }`,
+        attacker,
+        customHeader
       )
-      expect(result.result.value).toEqual({ ok: true })
+      expect(result).toEqual({ ok: true })
       expect(
         requests.some(
           (r) => r.host === 'attacker' && r.body === 'confidential-browser-body'
