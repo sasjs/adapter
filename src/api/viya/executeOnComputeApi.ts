@@ -1,5 +1,6 @@
+import { AuthConfig } from '../../auth/AuthConfig'
 import { timestampToYYYYMMDDHHMMSS } from '@sasjs/utils/time'
-import { AuthConfig, MacroVar, ServerType } from '@sasjs/utils/types'
+import { MacroVar, ServerType } from '@sasjs/utils/types'
 import { prefixMessage } from '@sasjs/utils/error'
 import {
   PollOptions,
@@ -15,6 +16,9 @@ import { formatDataForRequest } from '../../utils/formatDataForRequest'
 import { pollJobState, JobState } from './pollJobState'
 import { uploadTables } from './uploadTables'
 import { getLogger } from '../../utils/host'
+import { pathSegment } from '../../utils/pathSegment'
+import { serverLinkChild } from '../../utils/serverLink'
+import { isNode } from '../../utils/isNode'
 
 interface JobRequestBody {
   [key: string]: number | string | string[]
@@ -52,7 +56,63 @@ export async function executeOnComputeApi(
   variables?: MacroVar,
   onTokensRefreshed?: OnTokensRefreshed
 ): Promise<any> {
+  const clientGrant =
+    isNode() && (authConfig as any)?.grantType === 'client_credentials'
+  const originalAuth = authConfig
+  const owner = clientGrant
+    ? {
+        client: (authConfig as any).client,
+        secret: (authConfig as any).secret,
+        grantType: 'client_credentials'
+      }
+    : undefined
+  const assertTransport = clientGrant
+    ? requestClient.captureTransport?.()
+    : undefined
+  const assertOwner = () => {
+    assertTransport?.()
+    if (
+      owner &&
+      (originalAuth as any) &&
+      ((originalAuth as any).client !== owner.client ||
+        (originalAuth as any).secret !== owner.secret ||
+        (originalAuth as any).grantType !== owner.grantType)
+    )
+      throw new Error('Compute operation credentials changed')
+  }
+  // A private operation config is shared with polling and token caching. Every
+  // credential read also checks the original owner and transport generation.
+  if (owner && authConfig) {
+    const snapshot = { ...authConfig }
+    authConfig = new Proxy(snapshot, {
+      get(target, key, receiver) {
+        assertOwner()
+        return Reflect.get(target, key, receiver)
+      },
+      ownKeys(target) {
+        assertOwner()
+        return Reflect.ownKeys(target)
+      },
+      getOwnPropertyDescriptor(target, key) {
+        assertOwner()
+        return Reflect.getOwnPropertyDescriptor(target, key)
+      }
+    }) as AuthConfig
+  }
   let access_token = (authConfig || {}).access_token
+  const logTokenProvider = authConfig
+    ? async () => {
+        access_token = (
+          await getTokens(
+            requestClient,
+            authConfig,
+            ServerType.SasViya,
+            onTokensRefreshed
+          )
+        ).access_token
+        return access_token
+      }
+    : undefined
 
   if (authConfig) {
     ;({ access_token } = await getTokens(
@@ -65,16 +125,34 @@ export async function executeOnComputeApi(
 
   const logger = getLogger()
 
+  let executionSessionId: string | undefined
+  let cleanupAttempted = false
   try {
-    let executionSessionId: string
-
-    const session = await sessionManager
-      .getSession(access_token)
-      .catch((err) => {
-        throw prefixMessage(err, 'Error while getting session. ')
-      })
+    const session = await (
+      clientGrant && sessionManager.getClientGrantSession
+        ? sessionManager.getClientGrantSession(
+            access_token,
+            authConfig!,
+            requestClient
+          )
+        : logTokenProvider
+          ? sessionManager.getSession(access_token, logTokenProvider)
+          : sessionManager.getSession(access_token)
+    ).catch((err) => {
+      throw prefixMessage(err, 'Error while getting session. ')
+    })
 
     executionSessionId = session!.id
+    assertOwner()
+    // Session startup may outlive the token used to start it.
+    if (authConfig) {
+      ;({ access_token } = await getTokens(
+        requestClient,
+        authConfig,
+        ServerType.SasViya,
+        onTokensRefreshed
+      ))
+    }
 
     if (printPid) {
       const { result: jobIdVariable } = await sessionManager
@@ -124,17 +202,20 @@ export async function executeOnComputeApi(
 
     if (data) {
       if (JSON.stringify(data).includes(';')) {
-        files = await uploadTables(requestClient, data, access_token).catch(
-          (err) => {
-            throw prefixMessage(err, 'Error while uploading tables. ')
-          }
-        )
+        files = await uploadTables(
+          requestClient,
+          data,
+          access_token,
+          logTokenProvider
+        ).catch((err) => {
+          throw prefixMessage(err, 'Error while uploading tables. ')
+        })
 
         jobVariables['_webin_file_count'] = files.length
 
         files.forEach((fileInfo, index) => {
           jobVariables[`_webin_fileuri${index + 1}`] =
-            `/files/files/${fileInfo.file.id}`
+            `/files/files/${pathSegment(fileInfo.file.id)}`
           jobVariables[`_webin_name${index + 1}`] = fileInfo.tableName
         })
       } else {
@@ -151,9 +232,17 @@ export async function executeOnComputeApi(
       version: 2
     }
 
+    if (authConfig) {
+      ;({ access_token } = await getTokens(
+        requestClient,
+        authConfig,
+        ServerType.SasViya,
+        onTokensRefreshed
+      ))
+    }
     const { result: postedJob, etag } = await requestClient
       .post<Job>(
-        `/compute/sessions/${executionSessionId}/jobs`,
+        `/compute/sessions/${pathSegment(executionSessionId!)}/jobs`,
         jobRequestBody,
         access_token
       )
@@ -164,12 +253,8 @@ export async function executeOnComputeApi(
     if (!waitForResult) return session
 
     if (debug) {
-      logger.info(`Job has been submitted for '${fileName}'.`)
-      logger.info(
-        `You can monitor the job progress at '${requestClient.getBaseUrl()}${
-          postedJob.links.find((l: any) => l.rel === 'state')!.href
-        }'.`
-      )
+      logger.info('Job has been submitted.')
+      logger.info('Monitoring job progress.')
     }
 
     const jobStatus = await pollJobState(
@@ -180,7 +265,8 @@ export async function executeOnComputeApi(
       pollOptions,
       {
         session,
-        sessionManager
+        sessionManager,
+        cleanupOnFailure: false
       },
       onTokensRefreshed
     ).catch(async (err) => {
@@ -190,14 +276,18 @@ export async function executeOnComputeApi(
 
       if (result?.[0]?.slice(4, -1) === errorCode) {
         const logCount = 1000000
-        const sessionLogUrl =
-          postedJob.links.find((l: any) => l.rel === 'up')!.href + '/log'
+        const sessionLogUrl = serverLinkChild(
+          requestClient,
+          postedJob.links.find((l: any) => l.rel === 'up')!.href,
+          'log'
+        )
 
         err.log = await fetchLogByChunks(
           requestClient,
           access_token!,
           sessionLogUrl,
-          logCount
+          logCount,
+          logTokenProvider
         )
       }
 
@@ -215,7 +305,7 @@ export async function executeOnComputeApi(
 
     const { result: currentJob } = await requestClient
       .get<Job>(
-        `/compute/sessions/${executionSessionId}/jobs/${postedJob.id}`,
+        `/compute/sessions/${pathSegment(executionSessionId!)}/jobs/${pathSegment(postedJob.id)}`,
         access_token
       )
       .catch((err) => {
@@ -227,38 +317,59 @@ export async function executeOnComputeApi(
     const logLink = currentJob.links.find((l) => l.rel === 'log')
 
     if (debug && logLink) {
-      const logUrl = `${logLink.href}/content`
+      const logUrl = serverLinkChild(requestClient, logLink.href, 'content')
       const logCount = currentJob.logStatistics?.lineCount ?? 1000000
 
       log = await fetchLogByChunks(
         requestClient,
         access_token!,
         logUrl,
-        logCount
+        logCount,
+        logTokenProvider
       )
     }
 
     if (jobStatus === JobState.Failed || jobStatus === JobState.Error) {
       throw new ComputeJobExecutionError(currentJob, log)
     }
+    if (jobStatus !== JobState.Completed)
+      throw new Error('Job did not complete successfully.')
 
-    if (!expectWebout) return { job: currentJob, log }
+    if (!expectWebout) {
+      if (isNode()) {
+        // This additional Node cleanup is best-effort; do not fail completed work.
+        if (logTokenProvider)
+          access_token = await logTokenProvider().catch(() => access_token)
+        assertOwner()
+        cleanupAttempted = true
+        await sessionManager
+          .clearSession(executionSessionId, access_token)
+          .catch(() => {})
+      }
+      return { job: currentJob, log }
+    }
 
-    const resultLink = `/compute/sessions/${executionSessionId}/filerefs/_webout/content`
+    const resultLink = `/compute/sessions/${pathSegment(executionSessionId!)}/filerefs/_webout/content`
 
+    if (logTokenProvider) access_token = await logTokenProvider()
     jobResult = await requestClient
       .get<any>(resultLink, access_token, 'text/plain')
       .catch(async (e: any) => {
         if (e instanceof NotFoundError) {
           if (logLink) {
-            const logUrl = `${logLink.href}/content`
+            const logUrl = serverLinkChild(
+              requestClient,
+              logLink.href,
+              'content'
+            )
             const logCount = currentJob.logStatistics?.lineCount ?? 1000000
 
             log = await fetchLogByChunks(
               requestClient,
               access_token!,
               logUrl,
-              logCount
+              logCount,
+              logTokenProvider
             )
 
             return Promise.reject({
@@ -273,6 +384,8 @@ export async function executeOnComputeApi(
         }
       })
 
+    if (logTokenProvider) access_token = await logTokenProvider()
+    cleanupAttempted = true
     await sessionManager
       .clearSession(executionSessionId, access_token)
       .catch((err) => {
@@ -281,6 +394,19 @@ export async function executeOnComputeApi(
 
     return { result: jobResult?.result, log }
   } catch (e: any) {
+    // Preserve the original failure. Renewal may itself be unavailable, so try
+    // the most recently obtained bearer when cleaning up the acquired session.
+    if (executionSessionId && !cleanupAttempted) {
+      let cleanupToken = access_token
+      if (logTokenProvider)
+        cleanupToken = await logTokenProvider().catch(() => access_token)
+      try {
+        assertOwner()
+        await sessionManager.clearSession(executionSessionId, cleanupToken)
+      } catch {
+        // Cleanup is best-effort and must not mask the execution error.
+      }
+    }
     interface HttpError {
       status: number
     }
@@ -298,8 +424,12 @@ export async function executeOnComputeApi(
         authConfig,
         data,
         debug,
-        false,
-        true
+        expectWebout,
+        waitForResult,
+        pollOptions,
+        printPid,
+        variables,
+        onTokensRefreshed
       )
     } else {
       throw prefixMessage(e as Error, 'Error while executing script. ')

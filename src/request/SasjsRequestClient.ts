@@ -7,7 +7,11 @@ import { SasjsParsedResponse } from '../types'
  * Append tokens in headers.
  */
 export class SasjsRequestClient extends RequestClient {
-  getHeaders = (accessToken: string | undefined, contentType: string) => {
+  getHeaders = (
+    accessToken: string | undefined,
+    contentType: string,
+    overrideHeaders: { [key: string]: any } = {}
+  ) => {
     const headers: any = {}
 
     if (contentType !== 'application/x-www-form-urlencoded')
@@ -15,7 +19,13 @@ export class SasjsRequestClient extends RequestClient {
 
     headers.Accept = contentType === 'application/json' ? contentType : '*/*'
 
-    if (!accessToken && typeof window !== 'undefined')
+    if (
+      !accessToken &&
+      typeof window !== 'undefined' &&
+      !Object.keys(overrideHeaders).some(
+        (name) => name.toLowerCase() === 'authorization'
+      )
+    )
       accessToken = localStorage.getItem('accessToken') ?? undefined
 
     if (accessToken) headers.Authorization = `Bearer ${accessToken}`

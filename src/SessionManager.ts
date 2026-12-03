@@ -1,14 +1,23 @@
 import { Session, Context, SessionVariable, SessionState } from './types'
-import { NoSessionStateError } from './types/errors'
+import { ContextSessionDeniedError, NoSessionStateError } from './types/errors'
 import { asyncForEach, isUrl } from './utils'
 import { prefixMessage } from '@sasjs/utils/error'
 import { RequestClient } from './request/RequestClient'
 import { getLogger } from './utils/host'
+import { serverLink } from './utils/serverLink'
+import { pathSegment } from './utils/pathSegment'
+import { isNode } from './utils/isNode'
+import { AuthConfig } from './auth/AuthConfig'
+import { getTokens } from './auth/getTokens'
+import { ServerType } from '@sasjs/utils/types'
 
 const MAX_SESSION_COUNT = 1
+// Each state request is a 30-second long poll; also bound immediate responses.
+const MAX_SESSION_STATE_POLLS = 60
 
 interface ApiErrorResponse {
-  response: { status: number | string; data: { message: string } }
+  message?: string
+  response?: { status?: number | string; data?: { message?: string } }
 }
 
 export class SessionManager {
@@ -18,13 +27,19 @@ export class SessionManager {
   constructor(
     private serverUrl: string,
     private contextName: string,
-    private requestClient: RequestClient
+    private requestClient: RequestClient,
+    private contextId?: string
   ) {
     if (serverUrl) isUrl(serverUrl)
   }
 
   // INFO: session pool
   private sessions: Session[] = []
+  private poolToken?: string
+  private poolIdentity?: string
+  private poolGeneration = 0
+  private disposed = false
+  private warming = false
   private currentContext: Context | null = null
   private settingContext: boolean = false
   private _debug: boolean = false
@@ -103,60 +118,157 @@ export class SessionManager {
 
   /**
    * Returns session.
-   * If there is a hot session available, it will be returned immediately and an asynchronous request to create new hot session will be submitted.
-   * If there is no available session, 2 session creation requests will be submitted. The session is returned once it is created and ready.
+   * Reuses cookie sessions in browsers and bearer sessions for a stable token.
    * @param accessToken - an optional access token.
    * @returns - a promise which resolves with a session.
    */
-  async getSession(accessToken?: string) {
-    const errors: (Error | string)[] = []
-    let isErrorThrown = false
+  async getSession(
+    accessToken?: string,
+    tokenProvider?: () => Promise<string | undefined>
+  ) {
+    return this.acquireSession(accessToken, tokenProvider, false)
+  }
 
-    const throwIfError = () => {
-      if (errors.length && !isErrorThrown) {
-        isErrorThrown = true
-
-        this.throwErrors(errors)
-      }
+  /** Internal client-grant execution only: never prewarm renewable sessions. */
+  async getClientGrantSession(
+    accessToken: string | undefined,
+    auth: AuthConfig,
+    executionClient: RequestClient
+  ) {
+    if (!isNode() || (auth as any).grantType !== 'client_credentials')
+      throw new Error('Expected a Node client credentials grant')
+    if (executionClient !== this.requestClient)
+      throw new Error('Session manager uses a different request client')
+    const client = auth.client,
+      secret = auth.secret
+    const assertTransport = this.requestClient.captureTransport?.()
+    const assertOwner = () => {
+      assertTransport?.()
+      if (
+        (auth as any).grantType !== 'client_credentials' ||
+        auth.client !== client ||
+        auth.secret !== secret
+      )
+        throw new Error('Compute operation credentials changed')
     }
+    const provider = async () => {
+      assertOwner()
+      const token = (
+        await getTokens(this.requestClient, auth, ServerType.SasViya)
+      ).access_token
+      assertOwner()
+      return token
+    }
+    const session = await this.acquireSession(accessToken, provider, true)
+    assertOwner()
+    return session
+  }
 
+  private async acquireSession(
+    accessToken: string | undefined,
+    tokenProvider: (() => Promise<string | undefined>) | undefined,
+    disablePool: boolean
+  ) {
+    // Preserve legacy browser cookie pooling; Node cookie identities are not keyed.
+    const canPool =
+      !disablePool &&
+      (!!accessToken || (!isNode() && !tokenProvider)) &&
+      !this.disposed
+    const identity = canPool
+      ? accessToken
+        ? `bearer:${accessToken}`
+        : 'browser-cookie'
+      : undefined
+    if (this.poolIdentity !== identity) {
+      this.poolGeneration++
+      const stale = this.sessions.splice(0)
+      const oldToken = this.poolToken
+      for (const session of stale)
+        void this.clearSession(session.id, oldToken).catch(() => {})
+    }
+    this.poolIdentity = identity
+    this.poolToken = canPool ? accessToken : undefined
     this.removeExpiredSessions()
-
-    if (this.sessions.length) {
-      const session = this.sessions[0]
-
-      this.removeSessionFromPool(session)
-
-      this.createSessions(accessToken).catch((err) => {
-        errors.push(err)
-      })
-
-      this.createAndWaitForSession(accessToken).catch((err) => {
-        errors.push(err)
-      })
-
-      throwIfError()
-
-      return session
-    } else {
-      this.createSessions(accessToken).catch((err) => {
-        errors.push(err)
-      })
-
-      await this.createAndWaitForSession(accessToken).catch((err) => {
-        errors.push(err)
-      })
-
-      this.removeExpiredSessions()
-
-      const session = this.sessions.pop()!
-
-      this.removeSessionFromPool(session)
-
-      throwIfError()
-
+    if (canPool && this.sessions.length) {
+      const session = this.sessions.shift()!
+      this.prewarm(accessToken, tokenProvider)
       return session
     }
+    if (canPool && !isNode() && !accessToken && !tokenProvider)
+      this.prewarm(undefined)
+    const isolated = new SessionManager(
+      this.serverUrl,
+      this.contextName,
+      this.requestClient,
+      this.contextId
+    )
+    isolated.debug = this.debug
+    const sessionToken =
+      tokenProvider && !disablePool && isNode()
+        ? async () => {
+            const current = await tokenProvider()
+            if (current !== accessToken)
+              throw new Error('Token changed while creating session')
+            return current
+          }
+        : tokenProvider || accessToken
+    const session = await isolated.createAndWaitForSession(
+      sessionToken,
+      disablePool
+    )
+    if (canPool && this.poolIdentity === identity)
+      this.prewarm(accessToken, tokenProvider)
+    return session
+  }
+
+  /** Discard unused sessions and prevent in-flight work from warming this pool. */
+  dispose(): void {
+    this.disposed = true
+    this.poolGeneration++
+    const token = this.poolToken
+    this.poolToken = undefined
+    this.poolIdentity = undefined
+    for (const session of this.sessions.splice(0))
+      void this.clearSession(session.id, token).catch(() => {})
+  }
+
+  private prewarm(
+    token: string | undefined,
+    tokenProvider?: () => Promise<string | undefined>
+  ) {
+    if (this.warming || this.sessions.length) return
+    this.warming = true
+    const generation = this.poolGeneration
+    const worker = new SessionManager(
+      this.serverUrl,
+      this.contextName,
+      this.requestClient,
+      this.contextId
+    )
+    worker.debug = this.debug
+    const stableToken = tokenProvider
+      ? async () => {
+          const current = await tokenProvider()
+          if (current !== token)
+            throw new Error('Token changed while prewarming session')
+          return current
+        }
+      : token
+    void worker
+      .createAndWaitForSession(stableToken)
+      .then(async (session) => {
+        if (
+          this.poolGeneration === generation &&
+          this.poolToken === token &&
+          !this.sessions.length
+        )
+          this.sessions.push(session)
+        else await worker.clearSession(session.id, token).catch(() => {})
+      })
+      .catch(() => {})
+      .finally(() => {
+        this.warming = false
+      })
   }
 
   /**
@@ -170,11 +282,12 @@ export class SessionManager {
     url: string,
     method: 'GET' | 'POST' | 'DELETE'
   ) {
-    return (
-      `${method} request to ${url} failed with status code ${
-        err.response.status || 'unknown'
-      }. ` + err.response.data.message || ''
-    )
+    const status = err?.response?.status ?? 'unknown'
+    const message =
+      err?.response?.data?.message ??
+      err?.message ??
+      (typeof err === 'string' ? err : '')
+    return `${method} request to ${url} failed with status code ${status}. ${message}`
   }
 
   /**
@@ -184,7 +297,7 @@ export class SessionManager {
    * @returns - a promise which resolves when session is deleted.
    */
   async clearSession(id: string, accessToken?: string): Promise<void> {
-    const url = `/compute/sessions/${id}`
+    const url = `/compute/sessions/${pathSegment(id)}`
 
     return await this.requestClient
       .delete<Session>(url, accessToken)
@@ -244,8 +357,12 @@ export class SessionManager {
    * @returns - a promise which resolves with a session.
    */
   private async createAndWaitForSession(
-    accessToken?: string
+    accessToken?: string | (() => Promise<string | undefined>),
+    renewableOwner = false
   ): Promise<Session> {
+    const assertTransport = isNode()
+      ? this.requestClient.captureTransport?.()
+      : undefined
     if (!this.currentContext) {
       if (!this.settingContext) {
         await this.setCurrentContext(accessToken)
@@ -254,32 +371,79 @@ export class SessionManager {
       }
     }
 
-    const url = `${this.serverUrl}/compute/contexts/${
-      this.currentContext!.id
-    }/sessions`
+    const url = `${this.serverUrl}/compute/contexts/${pathSegment(this.currentContext!.id)}/sessions`
 
+    const creationToken = await this.resolveToken(accessToken)
     const { result: createdSession, etag } = await this.requestClient
-      .post<Session>(url, {}, accessToken)
-      .catch((err: ApiErrorResponse) => {
+      .post<Session>(url, {}, creationToken)
+      .catch((err: any) => {
+        // Preserve the actual error (including 401 / token renewal errors) rather
+        // than deriving a status from a possibly absent response.
+        if (err?.response?.status === 403 && !err.sasjsCsrfRetried)
+          throw new ContextSessionDeniedError()
+        if (err instanceof Error || !err?.response)
+          throw prefixMessage(err, 'Error while creating session. ')
         throw prefixMessage(
           this.getErrorMessage(err, url, 'POST'),
-          `Error while creating session. `
+          'Error while creating session. '
         )
       })
 
-    // Add response etag to Session object.
-    createdSession.etag = etag
-
-    // Get session state link.
-    const stateLink = createdSession.links.find((link) => link.rel === 'state')
-
-    // Throw error if session state link is not present.
-    if (!stateLink) throw this.sessionStateLinkError
-
-    // Add session state link to Session object.
-    createdSession.stateUrl = stateLink.href
-
-    await this.waitForSession(createdSession, etag, accessToken)
+    try {
+      if (
+        !createdSession ||
+        typeof createdSession.id !== 'string' ||
+        !createdSession.id
+      )
+        throw new Error('Invalid session creation response.')
+      pathSegment(createdSession.id)
+      createdSession.etag = etag
+      const stateLink = Array.isArray(createdSession.links)
+        ? createdSession.links.find((link) => link.rel === 'state')
+        : undefined
+      if (!stateLink) throw this.sessionStateLinkError
+      createdSession.stateUrl = serverLink(this.requestClient, stateLink.href)
+      const state = await this.waitForSession(createdSession, etag, accessToken)
+      if (state !== SessionState.Idle)
+        throw new Error('Session did not become ready.')
+      // A provider may change while the final HTTP response is in flight.
+      // Revalidate before releasing the session; renewable owners validate
+      // credential identity rather than comparing individual bearer tokens.
+      if (typeof accessToken === 'function')
+        await this.resolveToken(accessToken)
+      assertTransport?.()
+    } catch (error) {
+      let cleanupToken: string | undefined
+      let cleanupAllowed = true
+      if (renewableOwner) {
+        try {
+          cleanupToken = await this.resolveToken(accessToken)
+        } catch {
+          // A changed owner/transport is indistinguishable from renewal failure.
+          cleanupAllowed = false
+        }
+      } else if (typeof accessToken !== 'function' || !isNode()) {
+        cleanupToken = await this.resolveToken(accessToken).catch(
+          () => undefined
+        )
+      }
+      if (
+        cleanupAllowed &&
+        createdSession &&
+        typeof createdSession.id === 'string' &&
+        createdSession.id &&
+        (typeof accessToken !== 'function' || cleanupToken || creationToken)
+      ) {
+        try {
+          assertTransport?.()
+          await this.clearSession(
+            createdSession.id,
+            cleanupToken || creationToken
+          )
+        } catch {}
+      }
+      throw error
+    }
 
     this.sessions.push(createdSession)
 
@@ -291,8 +455,17 @@ export class SessionManager {
    * @param accessToken - an optional access token.
    * @returns - a promise which resolves when current context is set.
    */
-  private async setCurrentContext(accessToken?: string): Promise<void> {
+  private async setCurrentContext(
+    accessToken?: string | (() => Promise<string | undefined>)
+  ): Promise<void> {
     if (!this.currentContext) {
+      if (this.contextId) {
+        this.currentContext = {
+          id: this.contextId,
+          name: this.contextName
+        } as Context
+        return
+      }
       const url = `${this.serverUrl}/compute/contexts?limit=10000`
 
       this.settingContext = true
@@ -300,7 +473,7 @@ export class SessionManager {
       const { result: contexts } = await this.requestClient
         .get<{
           items: Context[]
-        }>(url, accessToken)
+        }>(url, await this.resolveToken(accessToken))
         .catch((err: ApiErrorResponse) => {
           throw prefixMessage(
             this.getErrorMessage(err, url, 'GET'),
@@ -339,35 +512,49 @@ export class SessionManager {
   private async waitForSession(
     session: Session,
     etag: string | null,
-    accessToken?: string
+    accessToken?: string | (() => Promise<string | undefined>)
   ): Promise<string> {
     let { state: sessionState } = session
     const { stateUrl } = session
     const logger = getLogger()
+    let pollCount = 0
 
-    if (
+    while (
       sessionState === SessionState.Pending ||
       sessionState === SessionState.Running ||
       sessionState === SessionState.NoState
     ) {
+      if (pollCount++ >= MAX_SESSION_STATE_POLLS)
+        throw new Error('Session did not become ready: polling limit reached.')
       if (stateUrl) {
         if (this.debug && !this.printedSessionState.printed) {
-          logger.info(`Polling: ${this.serverUrl + stateUrl}`)
+          logger.info('Polling session state.')
 
           this.printedSessionState.printed = true
         }
 
-        const url = `${this.serverUrl}${stateUrl}?wait=30`
+        const href = serverLink(this.requestClient, stateUrl)
+        const target = /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(href)
+          ? href
+          : `${this.serverUrl}${href.startsWith('/') ? '' : '/'}${href}`
+        const url = `${target}${target.includes('?') ? '&' : '?'}wait=30`
 
-        const { result: state, responseStatus: responseStatus } =
-          await this.getSessionState(url, etag!, accessToken).catch((err) => {
-            throw prefixMessage(err, 'Error while waiting for session. ')
-          })
+        const {
+          result: state,
+          responseStatus,
+          etag: stateEtag
+        } = await this.getSessionState(url, etag, accessToken).catch((err) => {
+          throw prefixMessage(err, 'Error while waiting for session. ')
+        })
 
+        // A 304 has no representation: keep the last state and validator.
+        if (responseStatus === 304) continue
+        // A 200 without a validator must not reuse the previous one.
+        etag = stateEtag || null
         sessionState = state.trim() as SessionState
 
         if (this.debug && this.printedSessionState.state !== sessionState) {
-          logger.info(`Current session state is '${sessionState}'`)
+          logger.info('Session state changed.')
 
           this.printedSessionState.state = sessionState
           this.printedSessionState.printed = false
@@ -388,23 +575,21 @@ export class SessionManager {
           ) {
             this.loggedErrors.push(stateError)
 
-            logger.info(stateError.message)
+            logger.info(
+              `Session state unavailable (HTTP ${Number(responseStatus) || 0}).`
+            )
           }
 
-          return await this.waitForSession(session, etag, accessToken)
+          continue
         }
 
         this.loggedErrors = []
-
-        return sessionState
       } else {
         throw this.sessionStateLinkError
       }
-    } else {
-      this.loggedErrors = []
-
-      return sessionState
     }
+    this.loggedErrors = []
+    return sessionState
   }
 
   /**
@@ -416,17 +601,24 @@ export class SessionManager {
    */
   private async getSessionState(
     url: string,
-    etag: string,
-    accessToken?: string
+    etag: string | null,
+    accessToken?: string | (() => Promise<string | undefined>)
   ): Promise<{
     result: string
     responseStatus: number
+    etag: string | undefined
   }> {
     return await this.requestClient
-      .get(url, accessToken, 'text/plain', { 'If-None-Match': etag })
+      .get(
+        url,
+        await this.resolveToken(accessToken),
+        'text/plain',
+        etag ? { 'If-None-Match': etag } : {}
+      )
       .then((res) => ({
         result: res.result as SessionState,
-        responseStatus: res.status
+        responseStatus: res.status,
+        etag: res.etag
       }))
       .catch((err) => {
         throw prefixMessage(
@@ -434,6 +626,10 @@ export class SessionManager {
           'Error while getting session state. '
         )
       })
+  }
+
+  private resolveToken(token?: string | (() => Promise<string | undefined>)) {
+    return typeof token === 'function' ? token() : Promise.resolve(token)
   }
 
   /**
@@ -452,7 +648,7 @@ export class SessionManager {
     etag: string
     status: number
   }> {
-    const url = `${this.serverUrl}/compute/sessions/${sessionId}/variables/${variable}`
+    const url = `${this.serverUrl}/compute/sessions/${pathSegment(sessionId)}/variables/${pathSegment(variable)}`
 
     return await this.requestClient
       .get<SessionVariable>(url, accessToken)

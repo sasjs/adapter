@@ -59,17 +59,28 @@ describe('SASViyaApiClient.getJobsInFolder', () => {
     )
   })
 
-  it('serves a repeated lookup from the folder map', async () => {
+  it('does not expose cached members to another bearer identity', async () => {
     const { client, requestClient } = makeClient()
     ;(requestClient.get as jest.Mock)
       .mockResolvedValueOnce({ result: folder })
       .mockResolvedValueOnce({ result: { items: members } })
+      .mockResolvedValueOnce({ result: folder })
+      .mockResolvedValueOnce({ result: { items: [] } })
+    expect(await client.getJobsInFolder('services/common', 'alice')).toEqual(
+      members
+    )
+    expect(await client.getJobsInFolder('services/common', 'bob')).toEqual([])
+  })
 
+  it('rechecks cookie-authenticated lookups rather than reusing another session cache', async () => {
+    const { client, requestClient } = makeClient()
+    ;(requestClient.get as jest.Mock)
+      .mockResolvedValueOnce({ result: folder })
+      .mockResolvedValueOnce({ result: { items: members } })
+      .mockResolvedValueOnce({ result: folder })
+      .mockResolvedValueOnce({ result: { items: [] } })
     await client.getJobsInFolder('services/common')
-    const second = await client.getJobsInFolder('services/common')
-
-    expect(requestClient.get).toHaveBeenCalledTimes(2)
-    expect(second).toEqual(members)
+    expect(await client.getJobsInFolder('services/common')).toEqual([])
   })
 
   it('does not retain an old in-flight listing after cache invalidation', async () => {
@@ -87,6 +98,8 @@ describe('SASViyaApiClient.getJobsInFolder', () => {
           release = resolve
         })
       })
+      .mockResolvedValueOnce({ result: { id: 'new', memberCount: 1 } })
+      .mockResolvedValueOnce({ result: { items: [{ name: 'new-job' }] } })
       .mockResolvedValueOnce({ result: { id: 'new', memberCount: 1 } })
       .mockResolvedValueOnce({ result: { items: [{ name: 'new-job' }] } })
     const lookup = client.getJobsInFolder('/Public/app')

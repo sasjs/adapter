@@ -1,6 +1,7 @@
 import { RequestClient } from '../request/RequestClient'
 import { getValidJson } from '../utils'
 import { extractWeboutBlob } from './extractWeboutBlob'
+import { serverLink } from './serverLink'
 
 /**
  * When querying a Viya job using the Web approach (as opposed to using the APIs) with _DEBUG enabled,
@@ -15,21 +16,30 @@ import { extractWeboutBlob } from './extractWeboutBlob'
 export const parseSasViyaDebugResponse = async (
   response: string,
   requestClient: RequestClient,
-  serverUrl: string
+  serverUrl: string,
+  accessToken?: string,
+  tokenProvider?: () => Promise<string | undefined>
 ) => {
   // On viya 3.5, iframe is like <iframe style="width: 99%; height: 500px" src="..."></iframe>
   // On viya 4, iframe is like <iframe style="width: 99%; height: 500px; background-color:Canvas;" src=...></iframe>
 
-  const iframeStart = response.split(
-    /<iframe style="width: 99%; height: 500px" src="|<iframe style="width: 99%; height: 500px; background-color:Canvas;" src=/
-  )[1]
-  const jsonUrl = iframeStart
-    ? iframeStart.split(/"><\/iframe>|><\/iframe>/)[0]
-    : null
+  const match = response.match(
+    /<iframe\s+style="width: 99%; height: 500px(?:; background-color:Canvas;)?"\s+src=(?:"([^"]+)"|'([^']+)'|([^\s>]+))[^>]*><\/iframe>/
+  )
+  const jsonUrl = match?.[1] || match?.[2] || match?.[3]
 
   if (jsonUrl) {
+    serverLink(requestClient, jsonUrl)
+    const base =
+      serverUrl || (typeof location !== 'undefined' ? location.href : '')
+    const url = new URL(jsonUrl, base).href
+    if (requestClient.getBaseUrl?.()) serverLink(requestClient, url)
     return requestClient
-      .get(serverUrl + jsonUrl, undefined, 'text/plain')
+      .get(
+        url,
+        tokenProvider ? await tokenProvider() : accessToken,
+        'text/plain'
+      )
       .then((res: any) => getValidJson(res.result))
   }
 

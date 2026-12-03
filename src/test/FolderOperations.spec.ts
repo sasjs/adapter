@@ -25,7 +25,7 @@ describe('FolderOperations', () => {
     )
 
     expect(res.folder.name).toEqual('newName')
-    expect(res.folder.parentFolderUri.split('=')[1]).toEqual('/Test/toFolder')
+    expect(res.folder.parentFolderUri).toEqual('/folders/folders/folder-id')
   })
 
   it('should move and keep the name of folder', async () => {
@@ -39,7 +39,7 @@ describe('FolderOperations', () => {
     )
 
     expect(res.folder.name).toEqual('oldName')
-    expect(res.folder.parentFolderUri.split('=')[1]).toEqual('/Test/toFolder')
+    expect(res.folder.parentFolderUri).toEqual('/folders/folders/folder-id')
   })
 
   it('should only rename folder', async () => {
@@ -53,7 +53,7 @@ describe('FolderOperations', () => {
     )
 
     expect(res.folder.name).toEqual('newName')
-    expect(res.folder.parentFolderUri.split('=')[1]).toEqual('/Test/toFolder')
+    expect(res.folder.parentFolderUri).toEqual('/folders/folders/folder-id')
   })
 })
 
@@ -70,7 +70,7 @@ const mockFetchResponse = (targetFolderExists: boolean) => {
     return Promise.resolve({
       status: 200,
       data: {
-        id: url
+        id: 'folder-id'
       }
     })
   })

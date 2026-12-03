@@ -3,7 +3,7 @@ import { RequestClient } from '../request/RequestClient'
 import { MockReadinessError } from '../types/errors/MockReadinessError'
 import { NotFoundError } from '../types/errors'
 import { LoginOptions, LoginResult, LoginResultInternal } from '../types/Login'
-import { serialize } from '../utils'
+import { serialize, isNode } from '../utils'
 import { extractUserLongNameSas9 } from '../utils/sas9/extractUserLongNameSas9'
 import { openWebPage } from './openWebPage'
 import { verifySas9Login } from './verifySas9Login'
@@ -209,6 +209,15 @@ export class AuthManager {
     }
     const loginParamsStr = serialize(loginParams)
 
+    if (
+      isNode() &&
+      typeof window === 'undefined' &&
+      this.serverType === ServerType.SasViya
+    )
+      return (
+        await this.requestClient.authPost<string>(this.loginUrl, loginParamsStr)
+      ).result
+
     const { result: loginResponse } = await this.requestClient.post<string>(
       this.loginUrl,
       loginParamsStr,
@@ -266,11 +275,20 @@ export class AuthManager {
       })
     }
 
-    const { result: formResponse } = await this.requestClient.get<string>(
-      this.loginUrl.replace('/SASLogon/login.do', '/SASLogon/login'),
-      undefined,
-      'text/plain'
+    const loginUrl = this.loginUrl.replace(
+      '/SASLogon/login.do',
+      '/SASLogon/login'
     )
+    const { result: formResponse } =
+      isNode() &&
+      typeof window === 'undefined' &&
+      this.serverType === ServerType.SasViya
+        ? await this.requestClient.authGet<string>(loginUrl)
+        : await this.requestClient.get<string>(
+            loginUrl,
+            undefined,
+            'text/plain'
+          )
 
     return await this.getLoginForm(formResponse)
   }
@@ -389,7 +407,13 @@ export class AuthManager {
   public async logOut() {
     this.requestClient.resetInMemoryAuthState()
 
-    return this.requestClient.get(this.logoutUrl, undefined).then(() => true)
+    const request =
+      isNode() &&
+      typeof window === 'undefined' &&
+      this.serverType === ServerType.SasViya
+        ? this.requestClient.authGet(this.logoutUrl)
+        : this.requestClient.get(this.logoutUrl, undefined)
+    return request.then(() => true)
   }
 }
 

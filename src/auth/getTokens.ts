@@ -1,14 +1,38 @@
+import { AuthConfig } from './AuthConfig'
 import {
   isAccessTokenExpiring,
   isRefreshTokenExpiring,
   hasTokenExpired
 } from '@sasjs/utils/auth'
-import { AuthConfig, ServerType } from '@sasjs/utils/types'
+import { ServerType } from '@sasjs/utils/types'
 import { RequestClient } from '../request/RequestClient'
 import { refreshTokensForViya } from './refreshTokensForViya'
 import { refreshTokensForSasjs } from './refreshTokensForSasjs'
 import { getLogger } from '../utils/host'
 import { DEFAULT_API_BASE_PATH } from '../apiBasePath'
+import { getClientCredentialsForViya } from './getClientCredentialsForViya'
+import { isNode } from '../utils/isNode'
+
+type ClientTokenState = { token: string; renewAt: number }
+type TokenScope = {
+  result?: Promise<AuthConfig>
+  callbacks: Set<OnTokensRefreshed>
+  clientToken?: ClientTokenState
+  legacyTokens?: { access_token?: string; refresh_token?: string }
+  legacySnapshots?: WeakMap<
+    object,
+    { access_token?: string; refresh_token?: string }
+  >
+}
+const tokenScopes = new WeakMap<
+  object,
+  WeakMap<RequestClient, Map<string, TokenScope>>
+>()
+const legacyBindings = new WeakMap<
+  object,
+  { client: RequestClient; key: string }
+>()
+const legacyScopes = new WeakMap<object, Map<string, TokenScope>>()
 
 /**
  * Callback invoked with the rotated token pair after a successful internal
@@ -32,12 +56,138 @@ export type OnTokensRefreshed = (tokens: {
  * @param apiBasePath - the path the SASjs API is mounted at, default `/SASjsApi`.
  * Only used for `ServerType.Sasjs`.
  */
-export async function getTokens(
+
+export function getTokens(
   requestClient: RequestClient,
   authConfig: AuthConfig,
   serverType: ServerType = ServerType.SasViya,
   onTokensRefreshed?: OnTokensRefreshed,
   apiBasePath: string = DEFAULT_API_BASE_PATH
+): Promise<AuthConfig> {
+  const grantType = (authConfig as AuthConfig & { grantType?: string })
+    .grantType
+  if (
+    grantType !== undefined &&
+    grantType !== 'client_credentials' &&
+    grantType !== 'authorization_code'
+  ) {
+    return Promise.reject(new Error('Unsupported OAuth grant type'))
+  }
+  if (grantType === 'client_credentials' && !isNode()) {
+    return Promise.reject(
+      new Error('client_credentials is only supported in Node')
+    )
+  }
+  if (grantType === 'client_credentials' && serverType !== ServerType.SasViya) {
+    return Promise.reject(
+      new Error('client_credentials is only supported for SAS Viya')
+    )
+  }
+  let clients = tokenScopes.get(authConfig)
+  if (!clients) tokenScopes.set(authConfig, (clients = new WeakMap()))
+  let scopes = clients.get(requestClient)
+  if (!scopes) clients.set(requestClient, (scopes = new Map()))
+  const key = JSON.stringify([
+    serverType,
+    apiBasePath,
+    requestClient.getBaseUrl?.() || '',
+    grantType,
+    authConfig.client,
+    authConfig.secret
+  ])
+  if (grantType !== 'client_credentials') {
+    const binding = legacyBindings.get(authConfig)
+    const baseUrl = requestClient.getBaseUrl?.() || ''
+    if (
+      isNode() &&
+      binding &&
+      (binding.key !== key || (!baseUrl && binding.client !== requestClient))
+    ) {
+      return Promise.reject(
+        new Error(
+          'Auth config is already bound to another request client or server configuration'
+        )
+      )
+    }
+    legacyBindings.set(authConfig, { client: requestClient, key })
+    // Rotating refresh tokens must be single-flight even across HTTP clients
+    // that target the same server and share the same config object.
+    if (baseUrl) {
+      let shared = legacyScopes.get(authConfig)
+      if (!shared) legacyScopes.set(authConfig, (shared = new Map()))
+      scopes = shared
+    }
+  }
+  let scope = scopes.get(key)
+  if (!scope) scopes.set(key, (scope = { callbacks: new Set() }))
+  if (scope.result) {
+    if (onTokensRefreshed) scope.callbacks.add(onTokensRefreshed)
+    return scope.result
+  }
+  const callbacks = scope.callbacks
+  if (grantType !== 'client_credentials') {
+    const snapshots =
+      scope.legacySnapshots || (scope.legacySnapshots = new WeakMap())
+    const snapshot = snapshots.get(authConfig)
+    if (
+      snapshot &&
+      scope.legacyTokens &&
+      authConfig.access_token === snapshot.access_token &&
+      authConfig.refresh_token === snapshot.refresh_token
+    ) {
+      Object.assign(authConfig, scope.legacyTokens)
+    }
+  }
+  callbacks.clear()
+  if (onTokensRefreshed) callbacks.add(onTokensRefreshed)
+  const notify: OnTokensRefreshed = async (tokens) => {
+    for (const callback of callbacks) {
+      try {
+        await callback(tokens)
+      } catch {
+        getLogger().error('onTokensRefreshed handler failed.')
+      }
+    }
+  }
+  const result = getTokensInternal(
+    requestClient,
+    authConfig,
+    serverType,
+    notify,
+    apiBasePath,
+    scope
+  ).then((value) => {
+    tokenScopes.set(value, clients!)
+    const shared = legacyScopes.get(authConfig)
+    if (shared) legacyScopes.set(value, shared)
+    if (grantType !== 'client_credentials') {
+      legacyBindings.set(value, { client: requestClient, key })
+      const tokens = {
+        access_token: value.access_token,
+        refresh_token: value.refresh_token
+      }
+      scope!.legacyTokens = tokens
+      scope!.legacySnapshots!.set(authConfig, { ...tokens })
+      scope!.legacySnapshots!.set(value, { ...tokens })
+    }
+    return value
+  })
+  scope.result = result
+  void result
+    .finally(() => {
+      scope!.result = undefined
+    })
+    .catch(() => {})
+  return result
+}
+
+async function getTokensInternal(
+  requestClient: RequestClient,
+  authConfig: AuthConfig,
+  serverType: ServerType,
+  onTokensRefreshed: OnTokensRefreshed | undefined,
+  apiBasePath: string,
+  scope: TokenScope
 ): Promise<AuthConfig> {
   const logger = getLogger()
   // Note: client/secret are NOT mutated. The sas.cli public-client fallback
@@ -46,6 +196,52 @@ export async function getTokens(
   // fabricated CLIENT/SECRET values.
   let { access_token, refresh_token } = authConfig
   const { client, secret } = authConfig
+
+  if (
+    (authConfig as AuthConfig & { grantType?: string }).grantType ===
+    'client_credentials'
+  ) {
+    if (serverType !== ServerType.SasViya) {
+      throw new Error('client_credentials is only supported for SAS Viya')
+    }
+    const expiry = scope.clientToken
+    if (!expiry || Date.now() >= expiry.renewAt) {
+      const requestedAt = Date.now()
+      const tokens = await getClientCredentialsForViya(
+        requestClient,
+        client || '',
+        secret || ''
+      )
+      access_token = tokens.access_token
+      if (
+        typeof tokens.expires_in === 'number' &&
+        Number.isFinite(tokens.expires_in) &&
+        tokens.expires_in > 0
+      ) {
+        const ttl = tokens.expires_in * 1000
+        if (Date.now() >= requestedAt + ttl) {
+          scope.clientToken = undefined
+          throw new Error(
+            'Client credentials token expired before it was received'
+          )
+        }
+        scope.clientToken = {
+          token: access_token,
+          renewAt: requestedAt + ttl - Math.min(300000, ttl * 0.1)
+        }
+      } else {
+        scope.clientToken = undefined
+      }
+    } else {
+      access_token = expiry?.token || access_token
+    }
+    return { ...authConfig, client, secret, access_token } as AuthConfig
+  }
+
+  // A caller may supply only an access token; without a refresh credential,
+  // let the server determine whether it is still valid.
+  if (!refresh_token)
+    return { ...authConfig, client, secret, access_token } as AuthConfig
 
   // Tokens are not always decodable JWTs - some servers issue opaque tokens.
   // jwt-decode throws InvalidTokenError for these; only in that case is the
@@ -103,9 +299,13 @@ export async function getTokens(
             requestClient,
             client || 'sas.cli',
             secret || '',
-            refresh_token
+            refresh_token!
           )
-        : await refreshTokensForSasjs(requestClient, refresh_token, apiBasePath)
+        : await refreshTokensForSasjs(
+            requestClient,
+            refresh_token!,
+            apiBasePath
+          )
     ;({ access_token, refresh_token } = tokens)
 
     // Viya refresh tokens are single-use/rotating. Callers throughout the
@@ -123,10 +323,16 @@ export async function getTokens(
     // an auth failure - log the error and return the fresh pair regardless.
     try {
       await onTokensRefreshed?.({ access_token, refresh_token })
-    } catch (e) {
-      logger.error('onTokensRefreshed handler failed:', e)
+    } catch {
+      logger.error('onTokensRefreshed handler failed.')
     }
   }
 
-  return { access_token, refresh_token, client, secret }
+  return {
+    ...authConfig,
+    access_token,
+    refresh_token,
+    client,
+    secret
+  } as AuthConfig
 }

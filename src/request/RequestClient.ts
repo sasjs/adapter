@@ -2,7 +2,6 @@ import {
   AxiosError,
   AxiosInstance,
   AxiosRequestConfig,
-  AxiosRequestHeaders,
   AxiosResponse
 } from 'axios'
 import type * as https from 'https'
@@ -41,9 +40,16 @@ export class RequestClient implements HttpClient {
 
   protected csrfToken: CsrfToken = { headerName: '', value: '' }
   protected fileUploadCsrfToken: CsrfToken | undefined
+  // Cache one authenticated identity, retaining only a digest, never the credential.
+  private csrfIdentity?: string
+  private csrfIdentityToken?: CsrfToken
+  private fileCsrfIdentityToken?: CsrfToken
+  private csrfGeneration = 0
+  private transportGeneration = 0
   protected httpClient!: AxiosInstance
   private isRecoveringFromNetworkError = false
   private deploymentTransport = false
+  protected allowSas9ManualRedirect = false
   private mockReadiness = captureMockReadiness()
 
   constructor(
@@ -58,11 +64,13 @@ export class RequestClient implements HttpClient {
 
     if (verboseMode) {
       this.setVerboseMode(verboseMode)
-      this.enableVerboseMode()
     }
   }
 
   public setConfig(baseUrl: string, httpsAgentOptions?: https.AgentOptions) {
+    this.transportGeneration++
+    this.clearCsrfTokens()
+    this.baseUrl = baseUrl
     this.deploymentTransport = false
     this.createHttpClient(baseUrl, httpsAgentOptions)
   }
@@ -79,6 +87,10 @@ export class RequestClient implements HttpClient {
   public clearCsrfTokens() {
     this.csrfToken = { headerName: '', value: '' }
     this.fileUploadCsrfToken = { headerName: '', value: '' }
+    this.csrfIdentity = undefined
+    this.csrfIdentityToken = undefined
+    this.fileCsrfIdentityToken = undefined
+    this.csrfGeneration++
   }
 
   public clearLocalStorageTokens() {
@@ -87,6 +99,7 @@ export class RequestClient implements HttpClient {
   }
 
   public resetInMemoryAuthState() {
+    this.transportGeneration++
     this.clearCsrfTokens()
     if (typeof localStorage !== 'undefined') {
       this.clearLocalStorageTokens()
@@ -119,6 +132,14 @@ export class RequestClient implements HttpClient {
     if (targetUrl.origin !== sourceUrl.origin)
       throw new Error('Cannot copy cross-origin CSRF state')
     this.csrfToken = { ...source.csrfToken }
+    this.csrfIdentity = source.csrfIdentity
+    this.csrfIdentityToken = source.csrfIdentityToken && {
+      ...source.csrfIdentityToken
+    }
+    this.fileCsrfIdentityToken = source.fileCsrfIdentityToken && {
+      ...source.fileCsrfIdentityToken
+    }
+    this.csrfGeneration++
   }
 
   /** Restrict a dedicated deployment client to its origin and prohibit redirects. */
@@ -166,6 +187,42 @@ export class RequestClient implements HttpClient {
 
   public getBaseUrl() {
     return this.httpClient.defaults.baseURL || ''
+  }
+
+  public captureTransport() {
+    const generation = this.transportGeneration
+    return () => {
+      if (generation !== this.transportGeneration)
+        throw new Error('Request canceled because server configuration changed')
+    }
+  }
+
+  // Axios normalizes header casing during merge, so reject ambiguity first.
+  protected assertUniqueAuthorization(...sources: any[]) {
+    if (!isNode() && !this.deploymentTransport) return
+    let count = 0
+    const visit = (value: any) => {
+      if (!value || typeof value !== 'object') return
+      for (const [name, item] of Object.entries(value)) {
+        if (name.toLowerCase() === 'authorization') count++
+        else if (
+          [
+            'common',
+            'get',
+            'post',
+            'put',
+            'patch',
+            'delete',
+            'head',
+            'options'
+          ].includes(name.toLowerCase())
+        )
+          visit(item)
+      }
+    }
+    sources.forEach(visit)
+    if (count > 1)
+      throw new Error('Duplicate Authorization headers are not allowed')
   }
 
   /**
@@ -237,17 +294,27 @@ export class RequestClient implements HttpClient {
     accessToken: string | undefined,
     contentType: string = 'application/json',
     overrideHeaders: { [key: string]: string | number } = {},
-    debug: boolean = false
+    debug: boolean = false,
+    csrfRetried: boolean = false,
+    csrfAuthorization?: string | null
   ): Promise<{ result: T; etag: string; status: number }> {
+    const assertTransport = this.captureTransport()
+    this.assertUniqueAuthorization(
+      this.getHeaders(accessToken, contentType, overrideHeaders),
+      overrideHeaders
+    )
     const headers = {
-      ...this.getHeaders(accessToken, contentType),
+      ...this.getHeaders(accessToken, contentType, overrideHeaders),
       ...overrideHeaders
     }
 
-    const requestConfig: AxiosRequestConfig = {
+    const requestConfig: AxiosRequestConfig & {
+      sasjsCsrfAuthorization?: string | null
+    } = {
       headers,
       responseType: contentType === 'text/plain' ? 'text' : 'json',
-      withXSRFToken: true
+      withXSRFToken: true,
+      sasjsCsrfAuthorization: csrfAuthorization
     }
 
     if (contentType === 'text/plain') {
@@ -264,18 +331,98 @@ export class RequestClient implements HttpClient {
       .catch(async (e: any) => {
         return await this.handleError(
           e,
-          () =>
-            this.get<T>(url, accessToken, contentType, overrideHeaders).catch(
-              (err) => {
-                throw prefixMessage(
-                  err,
-                  'Error while executing handle error callback. '
-                )
-              }
-            ),
-          debug
+          (
+            retried: boolean,
+            challenge?: CsrfToken,
+            expectedAuthorization?: string | null
+          ) =>
+            this.get<T>(
+              url,
+              accessToken,
+              contentType,
+              {
+                ...overrideHeaders,
+                ...(challenge
+                  ? { [challenge.headerName]: challenge.value }
+                  : {})
+              },
+              debug,
+              retried,
+              expectedAuthorization
+            ).catch((err) => {
+              throw prefixMessage(
+                err,
+                'Error while executing handle error callback. '
+              )
+            }),
+          debug,
+          csrfRetried,
+          assertTransport
         )
       })
+  }
+
+  /** Node-only legacy authentication redirects. Never replay a credential POST. */
+  private async authRequest<T>(
+    url: string,
+    data?: string
+  ): Promise<{ result: T; etag: string; status: number }> {
+    const assertTransport = this.captureTransport()
+    if (!isNode()) {
+      const result =
+        data === undefined
+          ? await this.get<T>(url, undefined, 'text/plain')
+          : await this.post<T>(url, data, undefined, 'text/plain', {
+              'Content-Type': 'application/x-www-form-urlencoded',
+              Accept: '*/*'
+            })
+      return result as { result: T; etag: string; status: number }
+    }
+    const base = new URL(this.getBaseUrl())
+    let target = new URL(url, base)
+    let body = data
+    for (let i = 0; i <= 10; i++) {
+      assertTransport()
+      if (
+        target.origin !== base.origin ||
+        target.username ||
+        target.password ||
+        /[\\\u0000-\u001f\u007f]/.test(target.href)
+      )
+        throw new Error('Unsafe authentication redirect')
+      const headers = this.getHeaders(undefined, 'text/plain')
+      if (body !== undefined)
+        headers['Content-Type'] = 'application/x-www-form-urlencoded'
+      const response = await this.httpClient.request<T>({
+        url: target.href,
+        method: body === undefined ? 'GET' : 'POST',
+        data: body,
+        headers,
+        responseType: 'text',
+        transformResponse: undefined,
+        withXSRFToken: true,
+        sasjsAuthRedirect: true
+      } as any)
+      assertTransport()
+      if ([301, 302, 303].includes(response.status)) {
+        const location = response.headers['location']
+        if (!location || /[\\\u0000-\u001f\u007f]/.test(location))
+          throw new Error('Unsafe authentication redirect')
+        target = new URL(location, target)
+        body = undefined
+        continue
+      }
+      if (response.status >= 400) throwIfError(response)
+      return this.parseResponse<T>(response)
+    }
+    throw new Error('Too many authentication redirects')
+  }
+
+  public authGet<T>(url: string) {
+    return this.authRequest<T>(url)
+  }
+  public authPost<T>(url: string, data: string) {
+    return this.authRequest<T>(url, data)
   }
 
   /**
@@ -291,27 +438,85 @@ export class RequestClient implements HttpClient {
     accessToken: string | undefined,
     contentType = 'application/json',
     overrideHeaders: { [key: string]: string | number } = {},
-    additionalSettings: { [key: string]: string | number } = {}
+    additionalSettings: { [key: string]: string | number } = {},
+    csrfRetried: boolean = false,
+    csrfAuthorization?: string | null
   ): Promise<{ result: T; etag: string; status?: number }> {
+    const assertTransport = this.captureTransport()
+    const settingsHeaders = (additionalSettings as any).headers
+    const baseHeaders = this.getHeaders(
+      accessToken,
+      contentType,
+      settingsHeaders || overrideHeaders
+    )
+    this.assertUniqueAuthorization(
+      baseHeaders,
+      overrideHeaders,
+      settingsHeaders
+    )
     const headers = {
-      ...this.getHeaders(accessToken, contentType),
+      ...baseHeaders,
       ...overrideHeaders
     }
 
+    const effectiveHeaders = (additionalSettings as any).headers || headers
     return this.httpClient
       .post<T>(url, data, {
-        headers,
         withXSRFToken: true,
-        ...additionalSettings
-      })
+        ...additionalSettings,
+        headers: effectiveHeaders,
+        sasjsCsrfAuthorization: csrfAuthorization
+      } as any)
       .then((response) => {
         throwIfError(response)
 
         return this.parseResponse<T>(response)
       })
       .catch(async (e: any) => {
-        return await this.handleError(e, () =>
-          this.post<T>(url, data, accessToken, contentType, overrideHeaders)
+        // Node streams (including multipart forms) are consumed by the first
+        // attempt. A retry cannot safely reuse them.
+        if (
+          data &&
+          typeof data.pipe === 'function' &&
+          (!this.deploymentTransport ||
+            !e.response ||
+            e.response.config?.data == null ||
+            typeof e.response.config.data.pipe === 'function')
+        )
+          throw e
+        return await this.handleError(
+          e,
+          (
+            retried: boolean,
+            challenge?: CsrfToken,
+            expectedAuthorization?: string | null
+          ) =>
+            this.post<T>(
+              url,
+              data,
+              accessToken,
+              contentType,
+              {
+                ...overrideHeaders,
+                ...(challenge && !settingsHeaders
+                  ? { [challenge.headerName]: challenge.value }
+                  : {})
+              },
+              settingsHeaders && challenge
+                ? ({
+                    ...additionalSettings,
+                    headers: {
+                      ...settingsHeaders,
+                      [challenge.headerName]: challenge.value
+                    }
+                  } as any)
+                : additionalSettings,
+              retried,
+              expectedAuthorization
+            ),
+          false,
+          csrfRetried,
+          assertTransport
         )
       })
   }
@@ -320,40 +525,107 @@ export class RequestClient implements HttpClient {
     url: string,
     data: any,
     accessToken: string | undefined,
-    overrideHeaders: { [key: string]: string | number } = {}
+    overrideHeaders: { [key: string]: string | number } = {},
+    csrfRetried: boolean = false,
+    csrfAuthorization?: string | null
   ): Promise<{ result: T; etag: string }> {
+    const assertTransport = this.captureTransport()
+    this.assertUniqueAuthorization(
+      this.getHeaders(accessToken, 'application/json', overrideHeaders),
+      overrideHeaders
+    )
     const headers = {
-      ...this.getHeaders(accessToken, 'application/json'),
+      ...this.getHeaders(accessToken, 'application/json', overrideHeaders),
       ...overrideHeaders
     }
 
     return this.httpClient
-      .put<T>(url, data, { headers, withXSRFToken: true })
+      .put<T>(url, data, {
+        headers,
+        withXSRFToken: true,
+        sasjsCsrfAuthorization: csrfAuthorization
+      } as any)
       .then((response) => {
         throwIfError(response)
         return this.parseResponse<T>(response)
       })
       .catch(async (e: any) => {
-        return await this.handleError(e, () =>
-          this.put<T>(url, data, accessToken, overrideHeaders)
+        if (
+          data &&
+          typeof data.pipe === 'function' &&
+          (!this.deploymentTransport ||
+            !e.response ||
+            e.response.config?.data == null ||
+            typeof e.response.config.data.pipe === 'function')
+        )
+          throw e
+        return await this.handleError(
+          e,
+          (
+            retried: boolean,
+            challenge?: CsrfToken,
+            expectedAuthorization?: string | null
+          ) =>
+            this.put<T>(
+              url,
+              data,
+              accessToken,
+              {
+                ...overrideHeaders,
+                ...(challenge
+                  ? { [challenge.headerName]: challenge.value }
+                  : {})
+              },
+              retried,
+              expectedAuthorization
+            ),
+          false,
+          csrfRetried,
+          assertTransport
         )
       })
   }
 
   public async delete<T>(
     url: string,
-    accessToken?: string
+    accessToken?: string,
+    csrfRetried: boolean = false,
+    challenge?: CsrfToken,
+    csrfAuthorization?: string | null
   ): Promise<{ result: T; etag: string }> {
+    const assertTransport = this.captureTransport()
     const headers = this.getHeaders(accessToken, 'application/json')
+    if (challenge) headers[challenge.headerName] = challenge.value
 
     return this.httpClient
-      .delete<T>(url, { headers, withXSRFToken: true })
+      .delete<T>(url, {
+        headers,
+        withXSRFToken: true,
+        sasjsCsrfAuthorization: csrfAuthorization
+      } as any)
       .then((response) => {
         throwIfError(response)
         return this.parseResponse<T>(response)
       })
       .catch(async (e: any) => {
-        return await this.handleError(e, () => this.delete<T>(url, accessToken))
+        return await this.handleError(
+          e,
+          (
+            retried: boolean,
+            challenge?: CsrfToken,
+            expectedAuthorization?: string | null
+          ) =>
+            this.delete<T>(
+              url,
+              accessToken,
+              retried,
+              challenge,
+              expectedAuthorization
+            ),
+          false,
+          csrfRetried,
+          assertTransport
+        )
       })
   }
 
@@ -361,22 +633,63 @@ export class RequestClient implements HttpClient {
     url: string,
     data: any = {},
     accessToken?: string,
-    overrideHeaders: { [key: string]: string | number } = {}
+    overrideHeaders: { [key: string]: string | number } = {},
+    csrfRetried: boolean = false,
+    csrfAuthorization?: string | null
   ): Promise<{ result: T; etag: string; status: number }> {
+    const assertTransport = this.captureTransport()
+    this.assertUniqueAuthorization(
+      this.getHeaders(accessToken, 'application/json', overrideHeaders),
+      overrideHeaders
+    )
     const headers = {
-      ...this.getHeaders(accessToken, 'application/json'),
+      ...this.getHeaders(accessToken, 'application/json', overrideHeaders),
       ...overrideHeaders
     }
 
     return this.httpClient
-      .patch<T>(url, data, { headers, withXSRFToken: true })
+      .patch<T>(url, data, {
+        headers,
+        withXSRFToken: true,
+        sasjsCsrfAuthorization: csrfAuthorization
+      } as any)
       .then((response) => {
         throwIfError(response)
         return this.parseResponse<T>(response)
       })
       .catch(async (e: any) => {
-        return await this.handleError(e, () =>
-          this.patch<T>(url, data, accessToken, overrideHeaders)
+        if (
+          data &&
+          typeof data.pipe === 'function' &&
+          (!this.deploymentTransport ||
+            !e.response ||
+            e.response.config?.data == null ||
+            typeof e.response.config.data.pipe === 'function')
+        )
+          throw e
+        return await this.handleError(
+          e,
+          (
+            retried: boolean,
+            challenge?: CsrfToken,
+            expectedAuthorization?: string | null
+          ) =>
+            this.patch<T>(
+              url,
+              data,
+              accessToken,
+              {
+                ...overrideHeaders,
+                ...(challenge
+                  ? { [challenge.headerName]: challenge.value }
+                  : {})
+              },
+              retried,
+              expectedAuthorization
+            ),
+          false,
+          csrfRetried,
+          assertTransport
         )
       })
   }
@@ -384,34 +697,55 @@ export class RequestClient implements HttpClient {
   public async uploadFile(
     url: string,
     content: string,
-    accessToken?: string
+    accessToken?: string,
+    csrfRetried: boolean = false,
+    challenge?: CsrfToken,
+    csrfAuthorization?: string | null
   ): Promise<any> {
+    const assertTransport = this.captureTransport()
     const headers = this.getHeaders(accessToken, 'application/json')
 
-    if (this.fileUploadCsrfToken?.value) {
+    if (
+      ((!isNode() && !this.deploymentTransport) || !accessToken) &&
+      this.fileUploadCsrfToken?.value
+    ) {
       headers[this.fileUploadCsrfToken.headerName] =
         this.fileUploadCsrfToken.value
     }
 
+    if (challenge) headers[challenge.headerName] = challenge.value
+
     try {
       const response = await this.httpClient.post(url, content, {
         headers,
-        transformRequest: (requestBody) => requestBody
-      })
+        sasjsFileCsrf: true,
+        sasjsCsrfAuthorization: csrfAuthorization,
+        transformRequest: (requestBody: any) => requestBody
+      } as any)
 
       return {
         result: response.data,
         etag: response.headers['etag'] as string
       }
     } catch (e: any) {
+      assertTransport()
       const response = e.response as AxiosResponse
       if (response?.status === 403 || response?.status === 449) {
-        this.parseAndSetFileUploadCsrfToken(response)
-
-        if (this.fileUploadCsrfToken) {
-          return this.uploadFile(url, content, accessToken)
-        }
-        throw e
+        const challenge = this.parseCsrfToken(response)
+        const sent =
+          challenge && response.config?.headers?.get?.(challenge.headerName)
+        if (csrfRetried || !challenge?.value || sent === challenge.value)
+          throw e
+        await this.storeChallenge(response, challenge, true)
+        assertTransport()
+        return this.uploadFile(
+          url,
+          content,
+          accessToken,
+          true,
+          challenge,
+          this.responseAuthorization(response)
+        )
       }
       throw e
     }
@@ -467,7 +801,7 @@ export class RequestClient implements HttpClient {
       .then((res) => res.data)
       .catch((error) => {
         const logger = getLogger()
-        logger.error(error)
+        logger.error('Authorization request failed.')
       })
   }
 
@@ -480,122 +814,49 @@ export class RequestClient implements HttpClient {
   private prettifyString = (str: any) =>
     inspectValue(str, this.verboseMode !== 'bleached')
 
-  /**
-   * Formats HTTP request/response body.
-   * @param body - HTTP request/response body.
-   * @returns - formatted string.
-   */
-  private parseInterceptedBody = (body: any) => {
-    if (!body) return ''
-
-    let parsedBody
-
-    // Tries to parse body into JSON object.
-    if (typeof body === 'string') {
-      try {
-        parsedBody = JSON.parse(body)
-      } catch (error) {
-        parsedBody = body
-      }
-    } else {
-      parsedBody = body
-    }
-
-    const bodyLines = this.prettifyString(parsedBody).split('\n')
-
-    // Leaves first 50 lines
-    if (bodyLines.length > 51) {
-      bodyLines.splice(50)
-      bodyLines.push('...')
-    }
-
-    return bodyLines.join('\n')
+  // URLs, headers and bodies can all contain secrets, including arbitrary SAS
+  // output and server-provided links. Log only fixed-shape transport metadata.
+  private logHttpSummary = (
+    config: AxiosRequestConfig | undefined,
+    status?: number
+  ) => {
+    const candidate = (config?.method || '').toUpperCase()
+    const method = [
+      'GET',
+      'POST',
+      'PUT',
+      'PATCH',
+      'DELETE',
+      'HEAD',
+      'OPTIONS'
+    ].includes(candidate)
+      ? candidate
+      : 'UNKNOWN'
+    const code =
+      typeof status === 'number' &&
+      Number.isInteger(status) &&
+      status >= 100 &&
+      status <= 599
+        ? String(status)
+        : 'unavailable'
+    getLogger().info(
+      `HTTP ${method} response status: ${code} (URL, headers and bodies omitted)`
+    )
   }
 
   private handleAxiosResponse = (response: AxiosResponse) => {
-    const { status, config, request, data } = response
-
-    const reqHeaders = request?._header ?? 'Not provided\n'
-    const rawHeaders = request?.res?.rawHeaders ?? ['Not provided']
-
-    const resHeaders = this.formatHeaders(rawHeaders)
-    const parsedResBody = this.parseInterceptedBody(data)
-
-    getLogger().info(`HTTP Request (first 50 lines):
-${reqHeaders}${this.parseInterceptedBody(config.data)}
-
-HTTP Response Code: ${this.prettifyString(status)}
-
-HTTP Response (first 50 lines):
-${resHeaders}${parsedResBody ? `\n\n${parsedResBody}` : ''}
-`)
-
+    this.logHttpSummary(response.config, response.status)
     return response
   }
 
-  private handleAxiosError = (error: AxiosError) => {
+  private handleAxiosError = (error: AxiosError): AxiosError => {
     if (error instanceof MockReadinessError || error?.code === 'ERR_CANCELED')
       throw error
-    // Message indicating absent value.
-    const noValueMessage = 'Not provided'
-    const { response, request, config } = error
-
-    // Fallback request object that can be safely used to form request summary.
-    // _header is not present in responses with status 1**
-    // rawHeaders are not present in responses with status 1**
-    let fallbackRequest = {
-      _header: `${noValueMessage}\n`,
-      res: { rawHeaders: [noValueMessage] }
-    }
-
-    if (request) {
-      fallbackRequest = {
-        _header:
-          request._header ?? request._currentRequest?._header ?? noValueMessage,
-        res: { rawHeaders: request.res?.rawHeaders ?? [noValueMessage] }
-      }
-    }
-
-    // Fallback response object that can be safely used to form response summary.
-    let fallbackResponse = response || {
-      status: noValueMessage,
-      request: fallbackRequest,
-      config: config || {
-        data: noValueMessage,
-        headers: {} as AxiosRequestHeaders
-      },
-      data: noValueMessage
-    }
-
-    const { status, request: req, data: resData } = fallbackResponse
-    const { _header: reqHeaders, res } = req
-
-    const resHeaders = this.formatHeaders(res.rawHeaders)
-    const parsedResBody = this.parseInterceptedBody(resData)
-
-    getLogger().info(`HTTP Request (first 50 lines):
-${reqHeaders}${this.parseInterceptedBody(config?.data)}
-
-HTTP Response Code: ${this.prettifyString(status)}
-
-HTTP Response (first 50 lines):
-${resHeaders}${parsedResBody ? `\n\n${parsedResBody}` : ''}
-`)
-
-    return error
-  }
-
-  // Converts an array of strings into a single string with the following format:
-  // <headerName>: <headerValue>
-  private formatHeaders = (rawHeaders: string[]): string => {
-    return rawHeaders.reduce((acc, value, i) => {
-      if (i % 2 === 0) {
-        acc += `${i === 0 ? '' : '\n'}${value}`
-      } else {
-        acc += `: ${value}`
-      }
-      return acc
-    }, '')
+    this.logHttpSummary(
+      error?.config || error?.response?.config,
+      error?.response?.status
+    )
+    throw error
   }
 
   /**
@@ -618,6 +879,7 @@ ${resHeaders}${parsedResBody ? `\n\n${parsedResBody}` : ''}
     successCallBack = this.handleAxiosResponse,
     errorCallBack = this.handleAxiosError
   ) => {
+    this.disableVerboseMode()
     this.httpInterceptor = this.httpClient.interceptors.response.use(
       successCallBack,
       errorCallBack
@@ -628,14 +890,107 @@ ${resHeaders}${parsedResBody ? `\n\n${parsedResBody}` : ''}
    * Turns off verbose mode to log every HTTP response.
    */
   public disableVerboseMode = () => {
-    if (this.httpInterceptor) {
+    if (this.httpInterceptor !== undefined) {
       this.httpClient.interceptors.response.eject(this.httpInterceptor)
+      this.httpInterceptor = undefined
+    }
+  }
+
+  private csrfKey(authorization: unknown): string | undefined {
+    if (typeof authorization !== 'string' || !authorization) return undefined
+    if (isNode())
+      return require('crypto')
+        .createHash('sha256')
+        .update(authorization)
+        .digest('hex')
+    // Asynchronous browser hashing would delay the dispatch of mutable bodies;
+    // avoid caching there and use the operation-local challenge instead.
+    return undefined
+  }
+
+  // Attach cached state only to an exactly matching authorization identity.
+  // A generation fence prevents in-flight responses from repopulating state after logout.
+  protected scopeCsrfHeaders(headers: any, file = false): void {
+    this.assertUniqueAuthorization(headers)
+    const authorizationName = Object.keys(headers).find(
+      (name) => name.toLowerCase() === 'authorization'
+    )
+    if (!authorizationName) return
+    const generation = this.csrfGeneration
+    const apply = (key: string | undefined) => {
+      if (!key || generation !== this.csrfGeneration) return
+      if (key !== this.csrfIdentity) {
+        this.csrfIdentity = key
+        this.csrfIdentityToken = undefined
+        this.fileCsrfIdentityToken = undefined
+      }
+      const token = file ? this.fileCsrfIdentityToken : this.csrfIdentityToken
+      if (
+        token?.value &&
+        !Object.keys(headers).some(
+          (name) => name.toLowerCase() === token.headerName
+        )
+      )
+        if (typeof headers.set === 'function')
+          headers.set(token.headerName, token.value)
+        else headers[token.headerName] = token.value
+    }
+    const key = this.csrfKey(headers[authorizationName])
+    apply(key)
+  }
+
+  protected responseAuthorization(response: AxiosResponse): string | null {
+    const auth = response.config?.headers?.get?.('authorization')
+    return typeof auth === 'string' ? auth : null
+  }
+
+  private async storeChallenge(
+    response: AxiosResponse,
+    challenge: CsrfToken,
+    file = false
+  ) {
+    if (!isNode() && !this.deploymentTransport) {
+      if (file) this.fileUploadCsrfToken = challenge
+      else this.csrfToken = challenge
+      return
+    }
+    const requestGeneration = (response.config as any)?.sasjsCsrfGeneration
+    if (
+      requestGeneration !== undefined &&
+      requestGeneration !== this.csrfGeneration
+    )
+      return
+    const locationBase =
+      typeof location !== 'undefined' ? location.href : undefined
+    const responseBase = response.config?.baseURL
+    if (
+      responseBase &&
+      new URL(responseBase, locationBase).origin !==
+        new URL(this.getBaseUrl() || locationBase || '', locationBase).origin
+    )
+      return
+    const auth = response.config?.headers?.get?.('authorization')
+    if (!auth) {
+      if (file) this.fileUploadCsrfToken = challenge
+      else this.csrfToken = challenge
+      return
+    }
+    const generation = this.csrfGeneration
+    const key = this.csrfKey(auth)
+    if (
+      key &&
+      generation === this.csrfGeneration &&
+      key === this.csrfIdentity
+    ) {
+      if (file) this.fileCsrfIdentityToken = challenge
+      else this.csrfIdentityToken = challenge
     }
   }
 
   protected getHeaders = (
     accessToken: string | undefined,
-    contentType: string
+    contentType: string,
+    overrideHeaders: { [key: string]: string | number } = {}
   ) => {
     const headers: any = {}
 
@@ -651,7 +1006,15 @@ ${resHeaders}${parsedResBody ? `\n\n${parsedResBody}` : ''}
     if (accessToken) {
       headers.Authorization = `Bearer ${accessToken}`
     }
-    if (this.csrfToken.headerName && this.csrfToken.value) {
+    if (
+      ((!isNode() && !this.deploymentTransport) ||
+        (!accessToken &&
+          !Object.keys(overrideHeaders).some(
+            (name) => name.toLowerCase() === 'authorization'
+          ))) &&
+      this.csrfToken.headerName &&
+      this.csrfToken.value
+    ) {
       headers[this.csrfToken.headerName] = this.csrfToken.value
     }
 
@@ -675,15 +1038,19 @@ ${resHeaders}${parsedResBody ? `\n\n${parsedResBody}` : ''}
   }
 
   private parseCsrfToken = (response: AxiosResponse): CsrfToken | undefined => {
-    const tokenHeader = (
-      response.headers['x-csrf-header'] as string
-    )?.toLowerCase()
+    const tokenHeader = response.headers['x-csrf-header']
 
-    if (tokenHeader) {
-      const token = response.headers[tokenHeader]
+    if (typeof tokenHeader === 'string') {
+      const headerName = tokenHeader.toLowerCase()
+      if (
+        (isNode() || this.deploymentTransport) &&
+        !/^x-[a-z0-9-]*(?:csrf|xsrf)[a-z0-9-]*$/.test(headerName)
+      )
+        return undefined
+      const token = response.headers[headerName]
       const csrfToken = {
-        headerName: tokenHeader,
-        value: token || ''
+        headerName,
+        value: typeof token === 'string' ? token : ''
       }
 
       return csrfToken
@@ -693,13 +1060,21 @@ ${resHeaders}${parsedResBody ? `\n\n${parsedResBody}` : ''}
   protected handleError = async (
     e: any,
     callback: any,
-    debug: boolean = false
+    debug: boolean = false,
+    csrfRetried: boolean = false,
+    assertTransport: () => void = () => {}
   ) => {
+    assertTransport()
     const response = e.response as AxiosResponse
+    if (e?.sasjsCsrfRetried) throw e
+
+    if (e.isAxiosError && e.code === 'UNABLE_TO_VERIFY_LEAF_SIGNATURE') {
+      throw markResponseReceived(new CertificateError(e.message), false)
+    }
 
     // A missing response may mean a write succeeded or a redirect was blocked.
     // Retrying would repeat an operation whose outcome is unknown.
-    if (this.deploymentTransport && !response && e.isAxiosError) {
+    if (!response && e.isAxiosError && (e.config as any)?.sasjsNoRedirect) {
       throw markResponseReceived(e, false)
     }
 
@@ -722,13 +1097,15 @@ ${resHeaders}${parsedResBody ? `\n\n${parsedResBody}` : ''}
           throw prefixMessage(err, 'Error while getting error confirmUrl. ')
         })
 
+      assertTransport()
       if (isAuthorizeFormRequired(res?.data as string)) {
         await this.authorize(res.data as string).catch((err) => {
           throw prefixMessage(err, 'Error while authorizing request. ')
         })
       }
 
-      return await callback().catch((err: any) => {
+      assertTransport()
+      return await callback(csrfRetried).catch((err: any) => {
         throw prefixMessage(
           err,
           'Error while executing callback in handleError. '
@@ -743,6 +1120,7 @@ ${resHeaders}${parsedResBody ? `\n\n${parsedResBody}` : ''}
     }
 
     if (e instanceof InvalidSASjsCsrfError) {
+      if (csrfRetried && isNode()) throw e
       // Fetching root and creating CSRF cookie
       await this.httpClient
         .get('/', {
@@ -754,13 +1132,17 @@ ${resHeaders}${parsedResBody ? `\n\n${parsedResBody}` : ''}
               response.data
             )?.[1]
 
-          if (cookie) document.cookie = cookie
+          if (cookie && typeof document !== 'undefined')
+            document.cookie = cookie
         })
         .catch((err) => {
           throw prefixMessage(err, 'Error while re-fetching CSRF token.')
         })
 
-      return await callback().catch((err: any) => {
+      assertTransport()
+      return await callback(isNode()).catch((err: any) => {
+        if (isNode() && err && typeof err === 'object')
+          err.sasjsCsrfRetried = true
         throw prefixMessage(
           err,
           'Error while executing callback in handleError. '
@@ -775,15 +1157,18 @@ ${resHeaders}${parsedResBody ? `\n\n${parsedResBody}` : ''}
           challenge && response.config.headers?.get(challenge.headerName)
         if (
           !challenge?.headerName ||
-          !/^x-[a-z0-9-]*(?:csrf|xsrf)[a-z0-9-]*$/.test(challenge.headerName) ||
           !challenge.value ||
           previous === challenge.value
         )
           throw markResponseReceived(e, true)
-        this.csrfToken = challenge
+        await this.storeChallenge(response, challenge)
+        assertTransport()
+        assertTransport()
         try {
           const config = response.config
           config.headers.set(challenge.headerName, challenge.value)
+          ;(config as any).sasjsCsrfAuthorization =
+            this.responseAuthorization(response)
           const retried = await this.httpClient.request(config)
           throwIfError(retried)
           return this.parseResponse(retried)
@@ -791,27 +1176,39 @@ ${resHeaders}${parsedResBody ? `\n\n${parsedResBody}` : ''}
           throw markResponseReceived(retryError, Boolean(retryError.response))
         }
       }
-      this.parseAndSetCsrfToken(response)
-
-      if (this.csrfToken.headerName && this.csrfToken.value) {
-        return await callback().catch((err: any) => {
-          throw prefixMessage(
-            err,
-            'Error while executing callback in handleError. '
-          )
-        })
+      const challenge = this.parseCsrfToken(response)
+      if (!isNode()) {
+        if (!challenge?.headerName || !challenge.value)
+          throw markResponseReceived(e, true)
+        await this.storeChallenge(response, challenge)
+        return callback(false, challenge, this.responseAuthorization(response))
       }
-
-      throw markResponseReceived(e, true)
+      const sentToken =
+        challenge && response.config?.headers?.get?.(challenge.headerName)
+      if (
+        csrfRetried ||
+        !challenge?.headerName ||
+        !challenge.value ||
+        sentToken === challenge.value
+      )
+        throw markResponseReceived(e, true)
+      await this.storeChallenge(response, challenge)
+      return await callback(
+        true,
+        challenge,
+        this.responseAuthorization(response)
+      ).catch((err: any) => {
+        if (err && typeof err === 'object') err.sasjsCsrfRetried = true
+        throw prefixMessage(
+          err,
+          'Error while executing callback in handleError. '
+        )
+      })
     } else if (response?.status === 404) {
       throw markResponseReceived(new NotFoundError(response.config.url!), true)
     } else if (response?.status === 502) {
       if (debug) throw markResponseReceived(new InternalServerError(), true)
       else return
-    }
-
-    if (e.isAxiosError && e.code === 'UNABLE_TO_VERIFY_LEAF_SIGNATURE') {
-      throw markResponseReceived(new CertificateError(e.message), false)
     }
 
     if (
@@ -824,6 +1221,7 @@ ${resHeaders}${parsedResBody ? `\n\n${parsedResBody}` : ''}
       // Wipe in-memory auth state, re-establish session via GET /,
       // then retry the original request.
       this.resetInMemoryAuthState()
+      assertTransport = this.captureTransport()
       this.isRecoveringFromNetworkError = true
       try {
         // Re-establish session and CSRF cookie
@@ -831,6 +1229,7 @@ ${resHeaders}${parsedResBody ? `\n\n${parsedResBody}` : ''}
           .get('/', { withXSRFToken: true })
           .catch((err) => err.response)
 
+        assertTransport()
         if (rootResponse?.data) {
           const cookie =
             /<script>document.cookie = '(XSRF-TOKEN=.*; Max-Age=86400; SameSite=Strict; Path=\/;)'<\/script>/.exec(
@@ -844,7 +1243,7 @@ ${resHeaders}${parsedResBody ? `\n\n${parsedResBody}` : ''}
           this.parseAndSetCsrfToken(rootResponse)
         }
 
-        return await callback()
+        return await callback(csrfRetried)
       } catch (retryError) {
         // Session could not be recovered — surface LoginRequiredError
         throw markResponseReceived(
@@ -913,6 +1312,102 @@ ${resHeaders}${parsedResBody ? `\n\n${parsedResBody}` : ''}
         : undefined
 
     this.httpClient = createAxiosInstance(baseUrl, httpsAgent)
+    // Only explicitly anonymous, bodyless Node requests may leave the server
+    // origin. Browser cookies and the SAS 9 jar are attached after this hook.
+    this.httpClient.interceptors?.request?.use(
+      (config) => {
+        // Ordinary browser sessions keep upstream XHR redirect behaviour. The
+        // dedicated deployment transport retains its fail-closed protections.
+        if (!isNode() && !this.deploymentTransport) return config
+        const expected = (config as any).sasjsCsrfAuthorization
+        if (
+          expected !== undefined &&
+          (config.headers.get('authorization') || null) !== expected
+        )
+          throw new Error('CSRF challenge authorization changed')
+        this.scopeCsrfHeaders(
+          config.headers,
+          Boolean((config as any).sasjsFileCsrf)
+        )
+        const locationBase =
+          typeof location !== 'undefined' ? location.href : undefined
+        const base = new URL(baseUrl || locationBase || '', locationBase)
+        // Match Axios's baseURL combination rather than WHATWG's resolution
+        // of a leading slash. Per-request baseURL overrides must not bypass it.
+        const requestUrl = config.url || ''
+        const axiosBase = config.baseURL || ''
+        const absolute = /^([a-z][a-z\d+.-]*:)?\/\//i.test(requestUrl)
+        const combined =
+          absolute && config.allowAbsoluteUrls !== false
+            ? requestUrl
+            : axiosBase
+              ? `${axiosBase.replace(/\/+$/, '')}/${requestUrl.replace(/^\/+/, '')}`
+              : requestUrl
+        const url = new URL(combined, locationBase || base.href)
+        const customHeaders = Object.entries(
+          config.headers?.toJSON?.() || {}
+        ).some(([name, value]) => {
+          const key = name.toLowerCase()
+          return !(
+            (key === 'accept' &&
+              [
+                'application/json',
+                '*/*',
+                'application/json, text/plain, */*'
+              ].includes(value as string)) ||
+            (key === 'content-type' &&
+              ['application/json', 'text/plain'].includes(value as string))
+          )
+        })
+        const sensitive =
+          !isNode() ||
+          !!(config as any).jar ||
+          !!config.auth ||
+          !!config.withCredentials ||
+          config.data != null ||
+          customHeaders
+        if (
+          sensitive &&
+          (url.origin !== base.origin ||
+            /[\\\u0000-\u001f\u007f]/.test(requestUrl))
+        )
+          throw new Error('Unsafe authenticated request URL')
+        if (url.origin !== base.origin) return config
+        ;(config as any).sasjsNoRedirect = true
+        ;(config as any).sasjsCsrfGeneration = this.csrfGeneration
+        config.maxRedirects = 0
+        // 304 is a conditional response, not a redirect to another resource.
+        // SAS 9's Node client handles 302 itself after validating Location.
+        const sas9ManualRedirect =
+          this.allowSas9ManualRedirect && !this.deploymentTransport
+        config.validateStatus = (status) =>
+          (status >= 200 && status < 300) ||
+          status === 304 ||
+          (sas9ManualRedirect && status === 302) ||
+          ((config as any).sasjsAuthRedirect &&
+            [301, 302, 303].includes(status)) ||
+          (status >= 400 && status <= 401)
+        if (!isNode()) {
+          // Axios fetch maps maxRedirects=0 to manual, whose opaque redirect
+          // response looks like success in browsers. Use fetch's error mode.
+          config.maxRedirects = undefined
+          if (
+            typeof Request === 'undefined' ||
+            new Request(base.href, { redirect: 'error' }).redirect !== 'error'
+          )
+            throw new Error(
+              'Safe server requests require fetch redirect support'
+            )
+          config.adapter = 'fetch'
+          ;(config as any).fetchOptions = { redirect: 'error' }
+        }
+        return config
+      },
+      (error) => {
+        throw error
+      },
+      { synchronous: true }
+    )
     if (this.mockReadiness) {
       installMockReadinessGate(this.httpClient, this.mockReadiness)
     }

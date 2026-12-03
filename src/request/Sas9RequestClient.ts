@@ -4,6 +4,7 @@ import { wrapper } from 'axios-cookiejar-support'
 import * as tough from 'tough-cookie'
 import { prefixMessage } from '@sasjs/utils/error'
 import { RequestClient, throwIfError } from './RequestClient'
+import { CsrfToken } from '..'
 import { JobExecutionError, UnsafeRedirectError } from '../types/errors'
 import { getLogger } from '../utils/host'
 
@@ -40,6 +41,7 @@ const jarredDefaults = (
 export class Sas9RequestClient extends RequestClient {
   constructor(baseUrl: string, httpsAgentOptions?: https.AgentOptions) {
     super(baseUrl, httpsAgentOptions)
+    this.allowSas9ManualRedirect = true
     this.httpClient.defaults.maxRedirects = 0
     this.httpClient.defaults.validateStatus = (status) =>
       status >= 200 && status < 303
@@ -121,17 +123,28 @@ export class Sas9RequestClient extends RequestClient {
     accessToken: string | undefined,
     contentType: string = 'application/json',
     overrideHeaders: { [key: string]: string | number } = {},
-    debug: boolean = false
+    debug: boolean = false,
+    csrfRetried: boolean = false,
+    csrfAuthorization?: string | null,
+    redirectCount: number = 0
   ): Promise<{ result: T; etag: string; status: number }> {
+    const assertTransport = this.captureTransport()
+    this.assertUniqueAuthorization(
+      this.getHeaders(accessToken, contentType, overrideHeaders),
+      overrideHeaders
+    )
     const headers = {
-      ...this.getHeaders(accessToken, contentType),
+      ...this.getHeaders(accessToken, contentType, overrideHeaders),
       ...overrideHeaders
     }
 
-    const requestConfig: AxiosRequestConfig = {
+    const requestConfig: AxiosRequestConfig & {
+      sasjsCsrfAuthorization?: string | null
+    } = {
       headers,
       responseType: contentType === 'text/plain' ? 'text' : 'json',
-      withXSRFToken: true
+      withXSRFToken: true,
+      sasjsCsrfAuthorization: csrfAuthorization
     }
     if (contentType === 'text/plain') {
       requestConfig.transformResponse = undefined
@@ -140,11 +153,24 @@ export class Sas9RequestClient extends RequestClient {
     return this.httpClient
       .get<T>(url, requestConfig)
       .then((response) => {
+        assertTransport()
         if (response.status === 302) {
           const location = response.headers['location']
           this.assertSafeRedirect(location, url)
 
-          return this.get(location, accessToken, contentType)
+          if (redirectCount >= 10) throw new Error('Too many SAS 9 redirects')
+          // Headers used to answer a challenge belong to the original bearer.
+          // A redirect remains same-origin and retains that bearer.
+          return this.get(
+            location,
+            accessToken,
+            contentType,
+            overrideHeaders,
+            debug,
+            csrfRetried,
+            csrfAuthorization,
+            redirectCount + 1
+          )
         }
         throwIfError(response)
         return this.parseResponse<T>(response)
@@ -154,16 +180,34 @@ export class Sas9RequestClient extends RequestClient {
 
         return await this.handleError(
           e,
-          () =>
-            this.get<T>(url, accessToken, contentType, overrideHeaders).catch(
-              (err) => {
-                throw prefixMessage(
-                  err,
-                  'Error while executing handle error callback. '
-                )
-              }
-            ),
-          debug
+          (
+            retried: boolean,
+            challenge?: CsrfToken,
+            expectedAuthorization?: string | null
+          ) =>
+            this.get<T>(
+              url,
+              accessToken,
+              contentType,
+              {
+                ...overrideHeaders,
+                ...(challenge
+                  ? { [challenge.headerName]: challenge.value }
+                  : {})
+              },
+              debug,
+              retried,
+              expectedAuthorization,
+              redirectCount
+            ).catch((err) => {
+              throw prefixMessage(
+                err,
+                'Error while executing handle error callback. '
+              )
+            }),
+          debug,
+          csrfRetried,
+          assertTransport
         ).catch((err) => {
           throw prefixMessage(err, 'Error while handling error. ')
         })
@@ -175,33 +219,76 @@ export class Sas9RequestClient extends RequestClient {
     data: any,
     accessToken: string | undefined,
     contentType = 'application/json',
-    overrideHeaders: { [key: string]: string | number } = {}
+    overrideHeaders: { [key: string]: string | number } = {},
+    additionalSettings: { [key: string]: string | number } = {},
+    csrfRetried: boolean = false,
+    csrfAuthorization?: string | null
   ): Promise<{ result: T; etag: string }> {
+    const assertTransport = this.captureTransport()
+    this.assertUniqueAuthorization(
+      this.getHeaders(accessToken, contentType, overrideHeaders),
+      overrideHeaders
+    )
     const headers = {
-      ...this.getHeaders(accessToken, contentType),
+      ...this.getHeaders(accessToken, contentType, overrideHeaders),
       ...overrideHeaders
     }
 
     return this.httpClient
-      .post<T>(url, data, { headers, withXSRFToken: true })
+      .post<T>(url, data, {
+        headers,
+        withXSRFToken: true,
+        sasjsCsrfAuthorization: csrfAuthorization
+      } as any)
       .then(async (response) => {
+        assertTransport()
         if (response.status === 302) {
           const location = response.headers['location']
           this.assertSafeRedirect(location, url)
 
+          // 302 changes POST to GET; do not forward body-specific headers.
+          // Keep authorization for an explicit bearer and the operation budget.
           return await this.get(
             location,
-            undefined,
+            accessToken,
             contentType,
-            overrideHeaders
+            {},
+            false,
+            csrfRetried,
+            csrfAuthorization,
+            1
           )
         }
         throwIfError(response)
         return this.parseResponse<T>(response)
       })
       .catch(async (e: any) => {
-        return await this.handleError(e, () =>
-          this.post<T>(url, data, accessToken, contentType, overrideHeaders)
+        if (data && typeof data.pipe === 'function') throw e
+        return await this.handleError(
+          e,
+          (
+            retried: boolean,
+            challenge?: CsrfToken,
+            expectedAuthorization?: string | null
+          ) =>
+            this.post<T>(
+              url,
+              data,
+              accessToken,
+              contentType,
+              {
+                ...overrideHeaders,
+                ...(challenge
+                  ? { [challenge.headerName]: challenge.value }
+                  : {})
+              },
+              additionalSettings,
+              retried,
+              expectedAuthorization
+            ),
+          false,
+          csrfRetried,
+          assertTransport
         )
       })
   }

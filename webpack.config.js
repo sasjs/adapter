@@ -37,36 +37,41 @@ const webpack = require('webpack')
 // UMD wrapper is told to use), so the fallback is dead code in a browser.
 //
 // scripts/bundle-check.mjs fails the build if either construct comes back.
-const GLOBAL_HELPER = /__webpack_require__\.g = \(function\s*\(\)\s*\{[\s\S]*?\}\)\(\);/
+const GLOBAL_HELPER =
+  /__webpack_require__\.g = \(function\s*\(\)\s*\{[\s\S]*?\}\)\(\);/
 
 class NoDynamicCodeEvaluation {
   apply(compiler) {
-    compiler.hooks.thisCompilation.tap('NoDynamicCodeEvaluation', (compilation) => {
-      compilation.hooks.processAssets.tap(
-        {
-          name: 'NoDynamicCodeEvaluation',
-          stage: compiler.webpack.Compilation.PROCESS_ASSETS_STAGE_OPTIMIZE_SIZE
-        },
-        (assets) => {
-          for (const [name, asset] of Object.entries(assets)) {
-            if (!name.endsWith('.js')) continue
+    compiler.hooks.thisCompilation.tap(
+      'NoDynamicCodeEvaluation',
+      (compilation) => {
+        compilation.hooks.processAssets.tap(
+          {
+            name: 'NoDynamicCodeEvaluation',
+            stage:
+              compiler.webpack.Compilation.PROCESS_ASSETS_STAGE_OPTIMIZE_SIZE
+          },
+          (assets) => {
+            for (const [name, asset] of Object.entries(assets)) {
+              if (!name.endsWith('.js')) continue
 
-            const source = asset.source().toString()
-            const rewritten = source.replace(
-              GLOBAL_HELPER,
-              '__webpack_require__.g = globalThis;'
-            )
+              const source = asset.source().toString()
+              const rewritten = source.replace(
+                GLOBAL_HELPER,
+                '__webpack_require__.g = globalThis;'
+              )
 
-            if (rewritten === source) continue
+              if (rewritten === source) continue
 
-            compilation.updateAsset(
-              name,
-              new compiler.webpack.sources.RawSource(rewritten)
-            )
+              compilation.updateAsset(
+                name,
+                new compiler.webpack.sources.RawSource(rewritten)
+              )
+            }
           }
-        }
-      )
-    })
+        )
+      }
+    )
   }
 }
 
@@ -113,7 +118,13 @@ const browserConfig = {
     extensions: ['.ts', '.js'],
     // Node builtins the source references only inside node-guarded code. These
     // have no package of their own in the tree, so a `false` fallback is enough.
-    fallback: { https: false, fs: false, readline: false, path: false },
+    fallback: {
+      https: false,
+      crypto: false,
+      fs: false,
+      readline: false,
+      path: false
+    },
     // `util` needs an alias rather than a fallback: webpack only consults the
     // fallback when a request does not resolve, and the util npm package is
     // installed (a dependency of the toolchain), so a bare require resolves to

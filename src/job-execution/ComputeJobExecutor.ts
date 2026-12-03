@@ -1,4 +1,5 @@
-import { AuthConfig, ServerType } from '@sasjs/utils/types'
+import { AuthConfig } from '../auth/AuthConfig'
+import { ServerType } from '@sasjs/utils/types'
 import { SASViyaApiClient } from '../SASViyaApiClient'
 import {
   ErrorResponse,
@@ -23,6 +24,13 @@ export class ComputeJobExecutor extends BaseJobExecutor {
     loginRequiredCallback?: any,
     authConfig?: AuthConfig
   ) {
+    if (
+      (authConfig as (AuthConfig & { grantType?: string }) | undefined)
+        ?.grantType === 'client_credentials' &&
+      config.serverType !== undefined &&
+      config.serverType !== ServerType.SasViya
+    )
+      throw new Error('client_credentials is only supported for SAS Viya')
     const loginCallback = loginRequiredCallback || (() => Promise.resolve())
     const waitForResult = true
     const expectWebout = true
@@ -36,7 +44,15 @@ export class ComputeJobExecutor extends BaseJobExecutor {
           data,
           authConfig,
           waitForResult,
-          expectWebout
+          expectWebout,
+          ...(config.onTokensRefreshed
+            ? ([
+                undefined,
+                undefined,
+                undefined,
+                config.onTokensRefreshed
+              ] as const)
+            : [])
         )
         .then((response) => {
           this.sasViyaApiClient.appendRequest(response, sasJob, config.debug)
@@ -58,7 +74,8 @@ export class ComputeJobExecutor extends BaseJobExecutor {
                 sasJob,
                 data,
                 config,
-                loginRequiredCallback
+                loginRequiredCallback,
+                authConfig
               ).then(
                 (res: any) => {
                   resolve(res)

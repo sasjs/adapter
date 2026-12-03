@@ -1,9 +1,6 @@
+import { AuthConfig } from '../auth/AuthConfig'
 import NodeFormData from 'form-data'
-import {
-  AuthConfig,
-  ExtraResponseAttributes,
-  ServerType
-} from '@sasjs/utils/types'
+import { ExtraResponseAttributes, ServerType } from '@sasjs/utils/types'
 import {
   ErrorResponse,
   JobExecutionError,
@@ -38,6 +35,14 @@ export class SasjsJobExecutor extends BaseJobExecutor {
     authConfig?: AuthConfig,
     extraResponseAttributes: ExtraResponseAttributes[] = []
   ) {
+    const grantType = (
+      authConfig as (AuthConfig & { grantType?: string }) | undefined
+    )?.grantType
+    if (grantType === 'client_credentials')
+      throw new Error('client_credentials is only supported for SAS Viya')
+    if (grantType !== undefined && grantType !== 'authorization_code')
+      throw new Error('Unsupported OAuth grant type')
+
     const loginCallback = loginRequiredCallback
     const program =
       isRelativePath(sasJob) && config.appLoc

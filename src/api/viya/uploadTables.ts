@@ -13,7 +13,8 @@ import { convertToCSV, isFormatsTable } from '../../utils/convertToCsv'
 export async function uploadTables(
   requestClient: RequestClient,
   data: any,
-  accessToken?: string
+  accessToken?: string,
+  tokenProvider?: () => Promise<string | undefined>
 ) {
   const uploadedFiles = []
 
@@ -30,7 +31,11 @@ export async function uploadTables(
     }
 
     const uploadResponse = await requestClient
-      .uploadFile(`/files/files#rawUpload`, csv, accessToken)
+      .uploadFile(
+        `/files/files#rawUpload`,
+        csv,
+        tokenProvider ? await tokenProvider() : accessToken
+      )
       .catch((err) => {
         throw prefixMessage(err, 'Error while uploading file. ')
       })

@@ -1,5 +1,4 @@
 import { AuthConfig, ServerType } from '@sasjs/utils/types'
-import NodeFormData from 'form-data'
 import { generateToken, mockAuthResponse } from './mockResponses'
 import { RequestClient } from '../../request/RequestClient'
 import { refreshTokensForViya } from '../refreshTokensForViya'
@@ -37,7 +36,7 @@ describe('refreshTokensForViya', () => {
 
     expect(requestClient.post).toHaveBeenCalledWith(
       '/SASLogon/oauth/token',
-      expect.any(NodeFormData),
+      expect.any(Buffer),
       undefined,
       expect.stringContaining('multipart/form-data; boundary='),
       {

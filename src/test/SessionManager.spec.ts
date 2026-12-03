@@ -123,7 +123,7 @@ describe('SessionManager', () => {
       ;(process as any).logger = new Logger(LogLevel.Off)
     })
 
-    it('should log http response code and session state if SAS server did not provide session state', async () => {
+    it('continues after a 304 without reporting the state as unavailable', async () => {
       let requestAttempt = 0
       const requestAttemptLimit = 10
       const sessionState = 'idle'
@@ -146,21 +146,15 @@ describe('SessionManager', () => {
         sessionManager['waitForSession'](session, null, 'access_token')
       ).resolves.toEqual(sessionState)
 
-      const sessionStateUrl = process.env.SERVER_URL + session.stateUrl
-
       expect(mockedAxios.get).toHaveBeenCalledTimes(requestAttemptLimit)
-      expect((process as any).logger.info).toHaveBeenCalledTimes(3)
+      expect((process as any).logger.info).toHaveBeenCalledTimes(2)
       expect((process as any).logger.info).toHaveBeenNthCalledWith(
         1,
-        `Polling: ${sessionStateUrl}`
+        'Polling session state.'
       )
       expect((process as any).logger.info).toHaveBeenNthCalledWith(
         2,
-        `Could not get session state. Server responded with 304 whilst checking state: ${sessionStateUrl}`
-      )
-      expect((process as any).logger.info).toHaveBeenNthCalledWith(
-        3,
-        `Current session state is '${sessionState}'`
+        'Session state changed.'
       )
     })
 
@@ -247,33 +241,32 @@ describe('SessionManager', () => {
   })
 
   describe('getSession', () => {
-    it('should return session if there is a valid session and create new session', async () => {
+    it('creates a fresh session even if a previous pooled session exists', async () => {
       jest
-        .spyOn(sessionManager as any, 'createAndWaitForSession')
+        .spyOn(SessionManager.prototype as any, 'createAndWaitForSession')
         .mockImplementation(async () => Promise.resolve(getMockSession()))
 
       const session = getMockSession()
       sessionManager['sessions'] = [session]
 
-      await expect(sessionManager.getSession()).resolves.toEqual(session)
-      expect(sessionManager['createAndWaitForSession']).toHaveBeenCalled()
+      expect((await sessionManager.getSession()).id).not.toBe(session.id)
+      expect(
+        SessionManager.prototype['createAndWaitForSession']
+      ).toHaveBeenCalledTimes(1)
     })
 
-    it('should return a session and keep one session if there is no sessions available', async () => {
+    it('creates only one session without prewarming a pool', async () => {
       jest
-        .spyOn(sessionManager as any, 'createAndWaitForSession')
-        .mockImplementation(async () => {
-          const session = getMockSession()
-          sessionManager['sessions'].push(session)
-
-          return Promise.resolve(session)
-        })
+        .spyOn(SessionManager.prototype as any, 'createAndWaitForSession')
+        .mockImplementation(async () => getMockSession())
 
       const session = await sessionManager.getSession()
 
       expect(Object.keys(session)).toEqual(Object.keys(getMockSession()))
-      expect(sessionManager['createAndWaitForSession']).toHaveBeenCalledTimes(2)
-      expect(sessionManager['sessions'].length).toEqual(1)
+      expect(
+        SessionManager.prototype['createAndWaitForSession']
+      ).toHaveBeenCalledTimes(1)
+      expect(sessionManager['sessions'].length).toEqual(0)
     })
 
     // not concurrent: this case spies on shared state (the session manager and
@@ -301,11 +294,12 @@ describe('SessionManager', () => {
         version: 1
       }
 
-      sessionManager['currentContext'] = context
+      sessionManager['contextName'] = context.name
+      jest
+        .spyOn(requestClient, 'get')
+        .mockResolvedValue({ result: { items: [context] } } as any)
 
-      const expectedError = new Error(
-        `Error while creating session. POST request to ${process.env.SERVER_URL}/compute/contexts/${contextId}/sessions failed with status code ${sessionCreationStatus}. ${sessionCreationError}`
-      )
+      const expectedError = `Error while creating session. POST request to ${process.env.SERVER_URL}/compute/contexts/${contextId}/sessions failed with status code ${sessionCreationStatus}. ${sessionCreationError}`
 
       await expect(sessionManager.getSession()).rejects.toEqual(expectedError)
     })
@@ -360,6 +354,12 @@ describe('SessionManager', () => {
     it('should resolve when current context is ready', async () => {
       sessionManager['settingContext'] = true
       sessionManager['contextName'] = 'test context'
+      sessionManager['currentContext'] = {
+        name: 'test context',
+        id: 'ctx',
+        createdBy: '',
+        version: 1
+      }
 
       await expect(sessionManager['waitForCurrentContext']()).toResolve()
       expect(sessionManager['settingContext']).toEqual(false)

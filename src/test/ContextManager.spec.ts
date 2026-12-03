@@ -444,6 +444,9 @@ describe('ContextManager', () => {
         items: [sampleComputeContext]
       }
 
+      mockedAxios.get
+        .mockResolvedValueOnce({ data: sampleResponseGetComputeContextByName })
+        .mockResolvedValueOnce({ data: sampleComputeContext })
       mockedAxios.put.mockImplementation(() =>
         Promise.resolve({ data: sampleResponseGetComputeContextByName })
       )

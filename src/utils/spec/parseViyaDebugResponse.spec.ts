@@ -7,7 +7,8 @@ describe('parseSasViyaDebugResponse', () => {
 
   beforeEach(() => {
     requestClient = {
-      get: jest.fn()
+      get: jest.fn(),
+      getBaseUrl: () => serverUrl
     } as unknown as RequestClient
   })
 
@@ -51,8 +52,7 @@ describe('parseSasViyaDebugResponse', () => {
       requestClient,
       serverUrl
     )
-    // Expect the extra starting double-quote as per the current implementation.
-    const expectedUrl = serverUrl + `"` + iframeUrl
+    const expectedUrl = serverUrl + iframeUrl
 
     expect(requestClient.get).toHaveBeenCalledWith(
       expectedUrl,

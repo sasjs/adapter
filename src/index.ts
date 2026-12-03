@@ -5,5 +5,7 @@ export * from './SASViyaApiClient'
 export * from './SAS9ApiClient'
 export * from './SASjsApiClient'
 export * from './request/SasjsRequestClient'
+export type { AuthConfig } from './auth/AuthConfig'
 export type { OnTokensRefreshed } from './auth/getTokens'
+export type { ContextAccessResult } from './ContextManager'
 export default SASjs

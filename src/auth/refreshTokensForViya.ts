@@ -39,7 +39,7 @@ export async function refreshTokensForViya(
   const authResponse = await requestClient
     .post<SasAuthResponse>(
       url,
-      formData,
+      formData.getBuffer(),
       undefined,
       'multipart/form-data; boundary=' + (formData as any)._boundary,
       headers

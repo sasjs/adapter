@@ -1,10 +1,7 @@
+import { AuthConfig } from './auth/AuthConfig'
 import NodeFormData from 'form-data'
-import {
-  AuthConfig,
-  MacroVar,
-  ServerType,
-  ServicePackSASjs
-} from '@sasjs/utils/types'
+import { MacroVar, ServerType, ServicePackSASjs } from '@sasjs/utils/types'
+import { pathSegment } from './utils/pathSegment'
 import { prefixMessage } from '@sasjs/utils/error'
 import { ExecutionQuery, Job, PollOptions } from './types'
 import { OnTokensRefreshed } from './auth/getTokens'
@@ -162,6 +159,17 @@ export class SASjsApiClient {
     appLoc: string,
     authConfig?: AuthConfig
   ) {
+    const grantType = (
+      authConfig as (AuthConfig & { grantType?: string }) | undefined
+    )?.grantType
+    if (grantType === 'client_credentials')
+      throw new Error(
+        isNode()
+          ? 'client_credentials is only supported for SAS Viya'
+          : 'client_credentials is only supported in Node'
+      )
+    if (grantType !== undefined && grantType !== 'authorization_code')
+      throw new Error('Unsupported OAuth grant type')
     const access_token = authConfig ? authConfig.access_token : undefined
 
     let _program
@@ -313,17 +321,17 @@ export class SASjsApiClient {
     const links = [
       {
         rel: 'state',
-        href: `${apiBasePrefix(this.apiBase)}/session/${result.sessionId}/state`,
+        href: `${apiBasePrefix(this.apiBase)}/session/${pathSegment(result.sessionId)}/state`,
         method: 'GET'
       },
       {
         rel: 'log',
-        href: `${apiBasePrefix(this.apiBase)}/session/${result.sessionId}/log`,
+        href: `${apiBasePrefix(this.apiBase)}/session/${pathSegment(result.sessionId)}/log`,
         method: 'GET'
       },
       {
         rel: 'self',
-        href: `${apiBasePrefix(this.apiBase)}/session/${result.sessionId}`,
+        href: `${apiBasePrefix(this.apiBase)}/session/${pathSegment(result.sessionId)}`,
         method: 'GET'
       }
     ]
@@ -350,7 +358,7 @@ export class SASjsApiClient {
 
     const { result: log } = await this.requestClient
       .get<string>(
-        `${this.apiPath}/session/${result.sessionId}/log`,
+        `${this.apiPath}/session/${pathSegment(result.sessionId)}/log`,
         access_token,
         'text/plain'
       )

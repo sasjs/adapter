@@ -1,3 +1,6 @@
+import { AuthConfig } from './auth/AuthConfig'
+import { pathSegment } from './utils/pathSegment'
+import { isNode } from './utils/isNode'
 import { compareTimestamps, asyncForEach, validateInput } from './utils'
 import {
   SASjsConfig,
@@ -28,7 +31,6 @@ import { OnTokensRefreshed } from './auth/getTokens'
 import {
   ServerType,
   MacroVar,
-  AuthConfig,
   ExtraResponseAttributes,
   SasAuthResponse,
   AuthConfigSas9
@@ -46,6 +48,32 @@ import {
 } from './job-execution'
 import { AxiosResponse, AxiosError } from 'axios'
 import { validateForcedServicePack } from './utils/validateForcedServicePack'
+
+const assertExplicitGrant = (
+  authConfig: AuthConfig | undefined,
+  serverType: ServerType | null | undefined
+) => {
+  const grantType = (
+    authConfig as (AuthConfig & { grantType?: string }) | undefined
+  )?.grantType
+  if (grantType === 'client_credentials') {
+    if (!isNode())
+      throw new Error('client_credentials is only supported in Node')
+    if (serverType !== ServerType.SasViya)
+      throw new Error('client_credentials is only supported for SAS Viya')
+  } else if (grantType !== undefined && grantType !== 'authorization_code') {
+    throw new Error('Unsupported OAuth grant type')
+  }
+}
+
+const assertBrowserGrant = (authConfig?: AuthConfig) => {
+  if (
+    !isNode() &&
+    (authConfig as (AuthConfig & { grantType?: string }) | undefined)
+      ?.grantType === 'client_credentials'
+  )
+    throw new Error('client_credentials is only supported in Node')
+}
 
 interface ExecuteScriptParams {
   linesOfCode: string[]
@@ -132,6 +160,7 @@ export default class SASjs {
     debug,
     onTokensRefreshed
   }: ExecuteScriptParams) {
+    assertExplicitGrant(authConfig, this.sasjsConfig.serverType)
     this.isMethodSupported('executeScript', [
       ServerType.Sas9,
       ServerType.Sasjs,
@@ -201,6 +230,7 @@ export default class SASjs {
     appLoc: string,
     authConfig?: AuthConfig
   ) {
+    assertBrowserGrant(authConfig)
     this.isMethodSupported('executeScript', [ServerType.Sasjs])
 
     return await this.sasJSApiClient?.executeJob(query, appLoc, authConfig)
@@ -239,10 +269,29 @@ export default class SASjs {
    * Gets executable compute contexts.
    * @param authConfig - an access token, refresh token, client and secret for an authorised user.
    */
-  public async getExecutableContexts(authConfig: AuthConfig) {
+  public async getExecutableContexts(
+    authConfig: AuthConfig,
+    onTokensRefreshed?: OnTokensRefreshed
+  ) {
+    assertBrowserGrant(authConfig)
     this.isMethodSupported('getExecutableContexts', [ServerType.SasViya])
 
-    return await this.sasViyaApiClient!.getExecutableContexts(authConfig)
+    return await this.sasViyaApiClient!.getExecutableContexts(
+      authConfig,
+      onTokensRefreshed
+    )
+  }
+
+  /** Return a structured result for each compute context probe. */
+  public async getContextAccessResults(
+    authConfig: AuthConfig,
+    onTokensRefreshed?: OnTokensRefreshed
+  ) {
+    this.isMethodSupported('getContextAccessResults', [ServerType.SasViya])
+    return this.sasViyaApiClient!.getContextAccessResults(
+      authConfig,
+      onTokensRefreshed
+    )
   }
 
   /**
@@ -673,6 +722,20 @@ export default class SASjs {
    * @param config - SASjs configuration.
    */
   public async setSASjsConfig(config: Partial<SASjsConfig>) {
+    if (
+      (config.serverUrl !== undefined &&
+        config.serverUrl !== this.sasjsConfig.serverUrl) ||
+      (config.serverType !== undefined &&
+        config.serverType !== this.sasjsConfig.serverType)
+    ) {
+      // Keep in-flight work bound to its original server and discard server-scoped state.
+      this.sasViyaApiClient?.dispose()
+      this.requestClient = null
+      this.sasViyaApiClient = null
+      this.sas9ApiClient = null
+      this.sasJSApiClient = null
+      this.sasJSApiBasePath = null
+    }
     this.sasjsConfig = {
       ...this.sasjsConfig,
       ...config
@@ -840,9 +903,40 @@ export default class SASjs {
     authConfig?: AuthConfig,
     extraResponseAttributes: ExtraResponseAttributes[] = []
   ) {
+    assertBrowserGrant(authConfig)
     config = {
       ...this.sasjsConfig,
       ...config
+    }
+    assertExplicitGrant(authConfig, this.sasjsConfig.serverType)
+    assertExplicitGrant(authConfig, config.serverType)
+
+    // Executors, token acquisition, and implicit credentials remain bound to
+    // the configured server; do not send them to a per-request cross-origin URL.
+    if (isNode() && config.serverUrl !== this.sasjsConfig.serverUrl) {
+      const browserOrigin =
+        typeof window !== 'undefined' ? window.location.origin : undefined
+      try {
+        const original = new URL(
+          this.sasjsConfig.serverUrl || '/',
+          browserOrigin
+        )
+        const target = new URL(config.serverUrl || '/', browserOrigin)
+        const jobTarget = new URL(
+          `${config.serverUrl}${this.jobsPath}/`,
+          browserOrigin || original.href
+        )
+        if (
+          original.origin !== target.origin ||
+          original.origin !== jobTarget.origin ||
+          target.username ||
+          target.password ||
+          !['http:', 'https:'].includes(target.protocol)
+        )
+          throw new Error('origin mismatch')
+      } catch {
+        throw new Error('Authenticated request serverUrl origin mismatch')
+      }
     }
 
     const validationResult = validateInput(data)
@@ -915,7 +1009,8 @@ export default class SASjs {
    * @param serverUrl - the server on which to deploy the folders and services.
    * If not provided, is taken from SASjsConfig.
    * @param accessToken - an optional access token to be passed in when
-   * using this function from the command line.
+   * using this function from the command line. Alternatively provide a function
+   * returning a token (or a promise for one), invoked before each HTTP request.
    * @param isForced - move the entire existing appLoc to the recycle bin before deploying (including content omitted from this pack); defaults to false. Requires exclusive control of appLoc, its parent and recycle bin. A failure may leave an incomplete app; see README for recovery.
    * @param onProgress - called immediately before each pack member is written, with its name, folder, type and 1-based position.
    */
@@ -923,7 +1018,7 @@ export default class SASjs {
     serviceJson: any,
     appLoc?: string,
     serverUrl?: string,
-    accessToken?: string,
+    accessToken?: string | (() => string | Promise<string>),
     isForced = false,
     onProgress?: (progress: DeployProgress) => void
   ) {
@@ -993,12 +1088,16 @@ export default class SASjs {
       if (serverUrl === this.sasjsConfig.serverUrl)
         deploymentClient.copyCsrfFrom(this.requestClient!)
       deploymentClient.restrictDeploymentTransport()
-      const api = new SASViyaApiClient(
+      let api = new SASViyaApiClient(
         serverUrl!,
         appLoc!,
         this.sasjsConfig.contextName,
         deploymentClient
       )
+      if (typeof accessToken === 'function') {
+        api = api.withAccessTokenProvider(accessToken)
+        accessToken = undefined
+      }
       this.sasViyaApiClient?.invalidateFolderCache()
       try {
         const { parentId, recycled } = await api.recycleDeploymentFolder(
@@ -1054,6 +1153,13 @@ export default class SASjs {
       return
     }
 
+    if (typeof accessToken === 'function') {
+      sasApiClient = (
+        sasApiClient || this.sasViyaApiClient!
+      ).withAccessTokenProvider(accessToken)
+      accessToken = undefined
+    }
+
     // members of type 'folder' should be processed first
     if (serviceJson.members[0]?.members) {
       serviceJson.members[0].members.sort((member: { type: string }) =>
@@ -1105,6 +1211,7 @@ export default class SASjs {
     verboseMode?: VerboseMode,
     onTokensRefreshed?: OnTokensRefreshed
   ) {
+    assertBrowserGrant(authConfig)
     config = {
       ...this.sasjsConfig,
       ...config
@@ -1272,7 +1379,8 @@ export default class SASjs {
       if (this.sasViyaApiClient) {
         this.sasViyaApiClient!.setConfig(
           this.sasjsConfig.serverUrl,
-          this.sasjsConfig.appLoc
+          this.sasjsConfig.appLoc,
+          this.sasjsConfig.contextName
         )
       } else {
         this.sasViyaApiClient = new SASViyaApiClient(
@@ -1387,7 +1495,9 @@ export default class SASjs {
             )
               throw new Error('Invalid created folder identity')
           }
-          childUri = folder?.id ? `/folders/folders/${folder.id}` : undefined
+          childUri = folder?.id
+            ? `/folders/folders/${pathSegment(folder.id)}`
+            : undefined
           break
         }
         case 'file':

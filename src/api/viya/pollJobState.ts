@@ -1,4 +1,5 @@
-import { AuthConfig, ServerType } from '@sasjs/utils/types'
+import { AuthConfig } from '../../auth/AuthConfig'
+import { ServerType } from '@sasjs/utils/types'
 import { Job, PollOptions, PollStrategy } from '../..'
 import { getTokens, OnTokensRefreshed } from '../../auth/getTokens'
 import { RequestClient } from '../../request/RequestClient'
@@ -6,6 +7,7 @@ import { JobStatePollError } from '../../types/errors'
 import { Link, WriteStream, SessionState, JobSessionManager } from '../../types'
 import { delay, isNode } from '../../utils'
 import { getLogger } from '../../utils/host'
+import { serverLink } from '../../utils/serverLink'
 
 /**
  * How a caller's server reports the state of a job.
@@ -129,11 +131,11 @@ export async function pollJobState(
     debug,
     authConfig,
     serverType,
-    readState
+    readState,
+    onTokensRefreshed
   ).catch((err) => {
     logger.error(
-      `Error fetching job state from ${stateLink.href}. Starting poll, assuming job to be running.`,
-      err
+      'Error fetching job state. Starting poll, assuming job to be running.'
     )
 
     return JobState.Unavailable
@@ -237,7 +239,7 @@ const getJobState = async (
 
     const { result: jobState } = await requestClient
       .get<any>(
-        `${stateLink.href}?_action=wait&wait=300`,
+        `${serverLink(requestClient, stateLink.href)}${stateLink.href.includes('?') ? '&' : '?'}_action=wait&wait=300`,
         tokens?.access_token,
         'text/plain',
         {},
@@ -302,16 +304,43 @@ export const doPoll = async (
     if (jobSessionManager && pollCount && pollCount % 10 === 0 && authConfig) {
       const { session, sessionManager } = jobSessionManager
       const { stateUrl, etag, id: sessionId } = session
-      const { access_token } = authConfig
+      const { access_token } = await getTokens(
+        requestClient,
+        authConfig,
+        serverType,
+        onTokensRefreshed
+      )
       const { id: jobId } = postedJob
 
       // Get session state.
-      const { result: sessionState, responseStatus } = await sessionManager[
-        'getSessionState'
-      ](stateUrl, etag, access_token).catch((err) => {
-        // Handle error while getting session state.
+      let healthToken = access_token
+      let health = await sessionManager['getSessionState'](
+        stateUrl,
+        etag,
+        access_token
+      ).catch((err) => {
         throw new JobStatePollError(jobId, err)
       })
+      // The creation validator may describe a pending state, not the last
+      // healthy representation. A 304 alone cannot establish health.
+      if (health.responseStatus === 304) {
+        healthToken = (
+          await getTokens(
+            requestClient,
+            authConfig,
+            serverType,
+            onTokensRefreshed
+          )
+        ).access_token
+        health = await sessionManager['getSessionState'](
+          stateUrl,
+          null,
+          healthToken
+        ).catch((err) => {
+          throw new JobStatePollError(jobId, err)
+        })
+      }
+      const { result: sessionState, responseStatus } = health
 
       // Checks if session state is equal to 'running' or 'idle'.
       const isSessionStatesHealthy = (state: string) =>
@@ -322,7 +351,12 @@ export const doPoll = async (
       // Clear parent session and throw an error if session state is not
       // 'running', 'idle' or response status is not 200.
       if (!isSessionStatesHealthy(sessionState) || responseStatus !== 200) {
-        sessionManager.clearSession(sessionId, access_token)
+        // Standalone pollers own cleanup; compute execution cleans in its outer
+        // error handler with a freshly renewed token. Never mask the poll error.
+        if (jobSessionManager.cleanupOnFailure !== false)
+          await sessionManager
+            .clearSession(sessionId, healthToken)
+            .catch(() => {})
 
         const sessionError = isSessionStatesHealthy(sessionState)
           ? `Session response status is not 200. Session response status is ${responseStatus}.`
@@ -349,8 +383,7 @@ export const doPoll = async (
       }
 
       logger.error(
-        `Error fetching job state from ${stateLink.href}. Resuming poll, assuming job to be running.`,
-        err
+        'Error fetching job state. Resuming poll, assuming job to be running.'
       )
 
       return JobState.Unavailable
@@ -361,9 +394,19 @@ export const doPoll = async (
     const jobHref = postedJob.links.find((l: Link) => l.rel === 'self')!.href
 
     if (streamLog) {
+      const accessToken = authConfig
+        ? (
+            await getTokens(
+              requestClient,
+              authConfig,
+              serverType,
+              onTokensRefreshed
+            )
+          ).access_token
+        : undefined
       const { result: job } = await requestClient.get<Job>(
-        jobHref,
-        authConfig?.access_token
+        serverLink(requestClient, jobHref),
+        accessToken
       )
 
       const endLogLine = job.logStatistics?.lineCount ?? 1000000
@@ -376,7 +419,18 @@ export const doPoll = async (
           startLogLine,
           endLogLine,
           logStream,
-          authConfig?.access_token
+          accessToken,
+          authConfig
+            ? async () =>
+                (
+                  await getTokens(
+                    requestClient,
+                    authConfig,
+                    serverType,
+                    onTokensRefreshed
+                  )
+                ).access_token
+            : undefined
         )
       }
 
@@ -384,8 +438,9 @@ export const doPoll = async (
     }
 
     if (debug && printedState !== state) {
-      logger.info(`Polling: ${requestClient.getBaseUrl() + jobHref}/state`)
-      logger.info(`Current job state: ${state}`)
+      logger.info('Polling job state.')
+      if (Object.values(JobState).includes(state))
+        logger.info(`Current job state: ${state}`)
 
       printedState = state
     }

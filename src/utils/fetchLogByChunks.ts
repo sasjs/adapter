@@ -1,6 +1,7 @@
 import { RequestClient } from '../request/RequestClient'
 import { prefixMessage } from '@sasjs/utils/error'
 import { getLogger } from './host'
+import { serverLink } from './serverLink'
 
 /**
  * Fetches content of the log file
@@ -14,9 +15,17 @@ export const fetchLogByChunks = async (
   requestClient: RequestClient,
   accessToken: string,
   logUrl: string,
-  logCount: number
+  logCount: number,
+  tokenProvider?: () => Promise<string | undefined>
 ): Promise<string> => {
-  return await fetchLog(requestClient, accessToken, logUrl, 0, logCount)
+  return await fetchLog(
+    requestClient,
+    accessToken,
+    logUrl,
+    0,
+    logCount,
+    tokenProvider
+  )
 }
 
 /**
@@ -33,7 +42,8 @@ export const fetchLog = async (
   accessToken: string,
   logUrl: string,
   start: number,
-  end: number
+  end: number,
+  tokenProvider?: () => Promise<string | undefined>
 ): Promise<string> => {
   const logger = getLogger()
 
@@ -47,7 +57,10 @@ export const fetchLog = async (
       } of ${end}.`
     )
     const logChunkJson = await requestClient!
-      .get<any>(`${logUrl}?start=${start}&limit=${loglimit}`, accessToken)
+      .get<any>(
+        `${serverLink(requestClient, logUrl)}${logUrl.includes('?') ? '&' : '?'}start=${start}&limit=${loglimit}`,
+        tokenProvider ? await tokenProvider() : accessToken
+      )
       .then((res: any) => res.result)
       .catch((err) => {
         throw prefixMessage(err, 'Error while getting log. ')

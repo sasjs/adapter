@@ -25,6 +25,45 @@ describe('executeScript', () => {
     setupMocks()
   })
 
+  it('retains execution options when retrying a missing session', async () => {
+    ;(sessionManager.getSession as jest.Mock)
+      .mockRejectedValueOnce({ status: 404, message: 'missing' })
+      .mockResolvedValue(mockSession)
+    const callback = jest.fn()
+    const pollOptions = { maxPollCount: 12, pollInterval: 7 }
+    await executeOnComputeApi(
+      requestClient,
+      sessionManager,
+      'test',
+      'test',
+      ['%put hello'],
+      'ctx',
+      mockAuthConfig,
+      null,
+      false,
+      true,
+      true,
+      pollOptions,
+      true,
+      { CUSTOM: 'value' },
+      callback
+    )
+    expect(sessionManager.getVariable).toHaveBeenCalled()
+    expect(
+      (requestClient.post as jest.Mock).mock.calls[0][1].variables.CUSTOM
+    ).toBe('value')
+    expect(pollJobStateModule.pollJobState).toHaveBeenCalledWith(
+      requestClient,
+      expect.anything(),
+      false,
+      mockAuthConfig,
+      pollOptions,
+      expect.anything(),
+      callback
+    )
+    expect(sessionManager.clearSession).toHaveBeenCalled()
+  })
+
   it('should not try to get fresh tokens if an authConfig is not provided', async () => {
     await executeOnComputeApi(
       requestClient,
@@ -139,7 +178,7 @@ describe('executeScript', () => {
     jest
       .spyOn(uploadTablesModule, 'uploadTables')
       .mockImplementation(() =>
-        Promise.resolve([{ tableName: 'test', file: { id: 1 } }])
+        Promise.resolve([{ tableName: 'test', file: { id: '1' } }])
       )
 
     await executeOnComputeApi(
@@ -161,7 +200,8 @@ describe('executeScript', () => {
     expect(uploadTablesModule.uploadTables).toHaveBeenCalledWith(
       requestClient,
       { foo: 'bar;' },
-      mockAuthConfig.access_token
+      mockAuthConfig.access_token,
+      expect.any(Function)
     )
   })
 
@@ -338,7 +378,7 @@ describe('executeScript', () => {
       false,
       mockAuthConfig,
       defaultPollOptions,
-      jobSessionManager,
+      { ...jobSessionManager, cleanupOnFailure: false },
       undefined
     )
   })
@@ -394,7 +434,8 @@ describe('executeScript', () => {
       requestClient,
       mockAuthConfig.access_token,
       mockJob.links.find((l) => l.rel === 'up')!.href + '/log',
-      1000000
+      1000000,
+      expect.any(Function)
     )
     expect(error.log).toEqual('Test Log')
   })
@@ -420,7 +461,8 @@ describe('executeScript', () => {
       requestClient,
       mockAuthConfig.access_token,
       mockJob.links.find((l) => l.rel === 'log')!.href + '/content',
-      mockJob.logStatistics.lineCount
+      mockJob.logStatistics.lineCount,
+      expect.any(Function)
     )
   })
 
@@ -471,7 +513,8 @@ describe('executeScript', () => {
       requestClient,
       mockAuthConfig.access_token,
       mockJob.links.find((l) => l.rel === 'log')!.href + '/content',
-      mockJob.logStatistics.lineCount
+      mockJob.logStatistics.lineCount,
+      expect.any(Function)
     )
 
     expect(error).toBeInstanceOf(ComputeJobExecutionError)
@@ -506,7 +549,8 @@ describe('executeScript', () => {
       requestClient,
       mockAuthConfig.access_token,
       mockJob.links.find((l) => l.rel === 'log')!.href + '/content',
-      mockJob.logStatistics.lineCount
+      mockJob.logStatistics.lineCount,
+      expect.any(Function)
     )
 
     expect(error).toBeInstanceOf(ComputeJobExecutionError)
@@ -572,7 +616,8 @@ describe('executeScript', () => {
       requestClient,
       mockAuthConfig.access_token,
       mockJob.links.find((l) => l.rel === 'log')!.href + '/content',
-      mockJob.logStatistics.lineCount
+      mockJob.logStatistics.lineCount,
+      expect.any(Function)
     )
 
     expect(error.status).toEqual(500)

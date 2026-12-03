@@ -17,6 +17,7 @@ import {
 import { BaseJobExecutor } from '../../job-execution/JobExecutor'
 import { UNAUTHENTICATED_REQUEST_MESSAGE } from '../../job-execution/unauthenticatedRequestMessage'
 import { parseWeboutResponse } from '../../utils/parseWeboutResponse'
+import { isNode } from '../../utils/isNode'
 
 export interface WaitingRequstPromise {
   promise: Promise<any> | null
@@ -41,6 +42,17 @@ export class WebJobExecutor extends BaseJobExecutor {
     authConfig?: AuthConfig,
     extraResponseAttributes: ExtraResponseAttributes[] = []
   ) {
+    const grantType = (
+      authConfig as (AuthConfig & { grantType?: string }) | undefined
+    )?.grantType
+    if (grantType === 'client_credentials')
+      throw new Error(
+        isNode()
+          ? 'client_credentials is only supported for SAS Viya'
+          : 'client_credentials is only supported in Node'
+      )
+    if (grantType !== undefined && grantType !== 'authorization_code')
+      throw new Error('Unsupported OAuth grant type')
     const loginCallback = loginRequiredCallback
     const program = isRelativePath(sasJob)
       ? config.appLoc

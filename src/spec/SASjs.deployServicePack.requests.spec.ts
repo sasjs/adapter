@@ -54,6 +54,7 @@ describe('SASjs.deployServicePack request count', () => {
     })
 
     requestClient = new (<jest.Mock<RequestClient>>RequestClient)()
+    ;(sasjs as any).requestClient = requestClient
     ;(sasjs as any).sasViyaApiClient = new SASViyaApiClient(
       'https://test.com',
       appLoc,
@@ -74,7 +75,9 @@ describe('SASjs.deployServicePack request count', () => {
     })
 
     jest.spyOn(requestClient, 'post').mockImplementation((url: string) => {
-      if (url.startsWith('/folders/folders'))
+      if (
+        new URL(url, 'https://test.com').pathname.startsWith('/folders/folders')
+      )
         return Promise.resolve({
           result: { id: `created${++counter}`, links: [] },
           status: 201
@@ -103,4 +106,117 @@ describe('SASjs.deployServicePack request count', () => {
       true
     )
   })
+
+  it('uses a token provider for each underlying HTTP operation', async () => {
+    let serial = 0
+    const provider = jest.fn(async () => `token-${++serial}`)
+    const observed: string[] = []
+    jest
+      .spyOn(requestClient, 'get')
+      .mockImplementation(async (url: string, token?: string) => {
+        observed.push(token || '')
+        return {
+          result: url.includes('/types/types')
+            ? { items: [] }
+            : { id: 'parent', memberCount: 0 }
+        } as any
+      })
+    jest
+      .spyOn(requestClient, 'post')
+      .mockImplementation(async (url: string, _body: any, token?: string) => {
+        observed.push(token || '')
+        return {
+          result: {
+            id: new URL(url, 'https://test.com').pathname.startsWith(
+              '/folders/folders'
+            )
+              ? 'folder'
+              : 'file',
+            links: []
+          },
+          status: 201
+        } as any
+      })
+    await sasjs.deployServicePack(tree(), undefined, undefined, provider, false)
+    expect(observed.length).toBeGreaterThan(3)
+    expect(observed).toEqual(observed.map((_, index) => `token-${index + 1}`))
+  })
+
+  it('propagates provider failures without attempting a write', async () => {
+    const provider = jest
+      .fn()
+      .mockRejectedValue(new Error('token service unavailable'))
+    const post = jest.spyOn(requestClient, 'post')
+    await expect(
+      sasjs.deployServicePack(tree(), undefined, undefined, provider)
+    ).rejects.toThrow('Access token provider failed')
+    expect(post).not.toHaveBeenCalled()
+  })
+
+  it('does not disclose a bearer embedded in a provider failure', async () => {
+    const provider = jest
+      .fn()
+      .mockRejectedValue(new Error('failed with private-bearer'))
+    const error = await sasjs
+      .deployServicePack(tree(), undefined, undefined, provider)
+      .catch((e) => e)
+    expect(error.message).not.toContain('private-bearer')
+  })
+
+  it('sends every override deployment request to the override origin', async () => {
+    const get = jest.spyOn(RequestClient.prototype, 'get')
+    const post = jest.spyOn(RequestClient.prototype, 'post')
+    get.mockImplementation(
+      async (url: string) =>
+        ({
+          result: url.includes('/types/types')
+            ? { items: [] }
+            : { id: 'parent', memberCount: 0 }
+        }) as any
+    )
+    post.mockImplementation(
+      async () => ({ status: 201, result: { id: 'created', links: [] } }) as any
+    )
+    await sasjs.deployServicePack(
+      tree(),
+      appLoc,
+      'https://other.example',
+      () => 'token'
+    )
+    for (const call of [...get.mock.calls, ...post.mock.calls]) {
+      expect(new URL(call[0], 'https://test.com').origin).toBe(
+        'https://other.example'
+      )
+    }
+  })
+
+  it.each([undefined, null, '', '  ', 123])(
+    'rejects an invalid provider token %p before any request',
+    async (token) => {
+      const get = jest.spyOn(requestClient, 'get')
+      await expect(
+        sasjs.deployServicePack(
+          tree(),
+          undefined,
+          undefined,
+          (() => token) as any
+        )
+      ).rejects.toThrow(/token/i)
+      expect(get).not.toHaveBeenCalled()
+    }
+  )
+
+  it.each(['get', 'post', 'put', 'patch', 'delete'])(
+    'refuses cross-origin %s URLs before invoking the token provider',
+    async (method) => {
+      const provider = jest.fn(() => 'token')
+      const wrapped = (sasjs as any).sasViyaApiClient.withAccessTokenProvider(
+        provider
+      )
+      await expect(
+        wrapped.requestClient[method]('https://evil.example/path', {})
+      ).rejects.toThrow(/origin/i)
+      expect(provider).not.toHaveBeenCalled()
+    }
+  )
 })

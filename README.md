@@ -87,6 +87,33 @@ const sasJs = new SASjs({your config})
 
 More on the config later.
 
+### Viya compute context access
+
+`await sasJs.getContextAccessResults(authConfig, onTokensRefreshed)` returns one
+result per listed context, in server order. Each result has `context` and a
+`status`: `accessible` (with `context.attributes.sysUserId`), `inaccessible`
+(only an unretried session-creation HTTP 403), or `error` (with `error: unknown`).
+An initial listing/token failure rejects the call. A missing SYSUSERID, a retry
+failure, later 403, 401, or network failure is `error`, not an access denial.
+Consumers should fail the entire listing if any result is `error`, and should
+not log raw errors because they may contain credentials. Do not infer denial
+from contexts absent from `getExecutableContexts`; that legacy method still
+returns only successful contexts. The probe runs SAS code and creates sessions.
+
+### Browser redirects
+
+Ordinary browser user-session requests retain upstream automatic redirect behavior,
+including same-origin redirects used by Viya login and logout. This legacy behavior
+is not a redirect security guarantee: a 307/308 can forward a request body to a
+foreign origin, and browser CORS policy does not necessarily prevent the request
+from being sent. Use trusted endpoints and a trusted authentication broker if
+redirect destinations must be validated. Browser fetch manual redirects hide both
+status and Location, so they cannot distinguish safe same-origin redirects.
+
+The dedicated forced-deployment transport remains origin-restricted and rejects
+redirects. The new `client_credentials` grant is Node-only and is rejected in the
+browser before dispatch; never put a client secret in browser code.
+
 ### SAS Logon
 
 All authentication from the adapter is done against SASLogon. There are two approaches that can be taken, which are configured using the `loginMechanism` attribute of the sasJs config object (above):
@@ -108,6 +135,64 @@ sasJs.logIn('USERNAME','PASSWORD'
 ```
 
 More examples of using authentication, and more, can be found in the [SASjs Seed Apps](https://github.com/search?q=topic%3Asasjs-app+org%3Asasjs+fork%3Atrue) on github.
+
+Node server requests do not follow HTTP redirects, because even a request
+without a bearer token may carry cookies or confidential data. A conditional
+304 response remains supported. The SAS 9 Node client handles same-origin 302s
+manually. Node requests with a body or non-default headers, and requests using
+a cookie jar are restricted to the configured server origin. Anonymous bodyless
+Node requests with only default headers can still use an explicit third-party URL.
+Configure that destination as its own server/client instead of sending credentials
+or data through a client for another origin.
+
+### Viya client credentials (Node)
+
+For a registered confidential client, explicitly select the grant and keep the
+same `authConfig` object for the lifetime of an execution (including concurrent
+jobs):
+
+```ts
+import SASjs, { AuthConfig } from '@sasjs/adapter'
+
+const sasjs = new SASjs({ serverType: 'SASVIYA', serverUrl, contextName })
+const authConfig: AuthConfig = {
+  grantType: 'client_credentials',
+  client: clientId,
+  secret: clientSecret
+}
+await sasjs.executeScript({
+  fileName: 'example',
+  linesOfCode: ['%put hello;'],
+  authConfig
+})
+```
+
+The adapter obtains an access token from SAS Logon and renews it during polling.
+It keeps client-credential tokens in memory, scoped to the request client, server
+and credentials, and coalesces concurrent renewals within that scope. Compute
+executions use separate operation-bound token scopes, so concurrent executions
+may each obtain a token. The adapter does not mutate the supplied config; the
+returned config contains the acquired token.
+Tokens with no usable `expires_in`, including externally supplied tokens, are
+reminted on the next token acquisition rather than reused indefinitely. No refresh
+token is invented and the `onTokensRefreshed` persistence callback is not called
+for this grant.
+
+Node Compute executions using this grant do not pool or prewarm sessions. Each
+execution creates its own session, trading startup latency for predictable
+ownership and avoiding abandoned prewarmed sessions on token renewal. Keep the
+client, secret, grant and request transport unchanged until the operation ends;
+a change aborts the operation and may leave its session for server timeout.
+Cleanup is best-effort and can also fail if renewal or DELETE is denied. A
+standalone poller supplied with an external session cannot prove its owner: its
+unhealthy-session cleanup uses the last health-check bearer without renewing it,
+so an expired bearer can leave the session behind. Fire-and-forget executions
+return their session to the caller, who is responsible for its lifecycle.
+
+`grantType` omitted retains the refresh-token flow. Client secrets belong only
+in trusted Node environments, never browser code. On `request`, the optional
+`onTokensRefreshed` callback for other grants can be passed in the per-call
+config object.
 
 ### SAS 9 credentials (deprecated)
 
@@ -169,7 +254,9 @@ The adapter will also cache the logs (if debug enabled) and even the work tables
 
 ### Verbose Mode
 
-Set `verbose` to `true` to enable verbose mode that logs a summary of every HTTP response. Verbose mode can be disabled by calling `disableVerboseMode` method or enabled by `enableVerboseMode` method. Verbose mode also supports `bleached` mode that disables extra colors in req/res summary. To enable `bleached` verbose mode, pass `verbose` equal to `bleached` while instantiating an instance of `RequestClient` or to `setVerboseMode` method. Verbose mode can also be enabled/disabled by `startComputeJob` method.
+Set `verbose` to `true` to enable verbose mode that logs a summary of every HTTP response. The default summary includes only the HTTP method and status; URLs, headers and bodies are omitted because they can contain credentials or SAS data. `bleached` is also supported. Custom interceptor callbacks passed to `enableVerboseMode` receive the raw response/error and are responsible for protecting sensitive data. Verbose mode can be disabled by `disableVerboseMode` or enabled by `enableVerboseMode` and can also be set using `setVerboseMode`.
+
+Resource IDs interpolated into adapter-generated paths must be nonempty single segments; dot segments, slash, backslash, percent and control characters are rejected. Other IDs are URL-encoded. Malformed server-provided session IDs cannot safely be cleaned up automatically.
 
 ### Session Manager
 
@@ -290,13 +377,13 @@ Configuration on the client side involves passing an object on startup, which ca
 
 - `appLoc` - this is the folder (eg in metadata or SAS Drive) under which the SAS services are created.
 - `serverType` - either `SAS9`, `SASVIYA` or `SASJS`. The `SASJS` server type is for use with [sasjs/server](https://github.com/sasjs/server).
-- `serverUrl` - the location (including http protocol and port) of the SAS Server. Can be omitted, eg if serving directly from the SAS Web Server, or in streaming mode.
+- `serverUrl` - the location (including http protocol and port) of the SAS Server. Can be omitted, eg if serving directly from the SAS Web Server, or in streaming mode. A per-request override must be same-origin with the configured server; use `setSASjsConfig` to change servers.
 - `pathSASJS` - Only relevant when the serverType is `SASJS`. The path the SASjs Server API is mounted at - `/SASjsApi` by default, or `/api` to use the short spelling that sasjs/server also serves. Every SASjs Server route is addressed under this mount, including the stored-program endpoint at `<mount>/stp/execute`, which is not configurable. Read the mount back with `sasjs.getApiBasePath()`, which answers the normalised mount (`/api` for a configured `/api/`, the mount itself for a configured `/api/stp/execute`, and the default `/SASjsApi` for a Viya or SAS 9 project) - note that `sasjs.getSasjsConfig().pathSASJS` reads back as configured, or `/SASjsApi` when it was never set, so a defaulted mount and one configured as `/SASjsApi` look the same there and `getApiBasePath()` is the answer to what the mount is. A root mount is `/`, and a caller concatenating onto it should treat that as an empty prefix rather than the value verbatim, or the URL carries a doubled slash.
 - `debug` - if `true` then SAS Logs and extra debug information is returned.
 - `verbose` - optional, if `true` then a summary of every HTTP response is logged.
 - `loginMechanism` - either `Default` or `Redirected`. See [SAS Logon](#sas-logon) section.
 - `useComputeApi` - Only relevant when the serverType is `SASVIYA`. If `true` the [Compute API](#using-the-compute-api) is used. If `false` the [JES API](#using-the-jes-api) is used. If `null` or `undefined` the [Web](#using-jes-web-app) approach is used.
-- `runAsTask` - Only relevant for serverType `SASVIYA` and useComputeApi `null`.  Will add the `_EXECUTIONTASKS=true` URL param and thus execute jobs as Compute Tasks.
+- `runAsTask` - Only relevant for serverType `SASVIYA` and useComputeApi `null`. Will add the `_EXECUTIONTASKS=true` URL param and thus execute jobs as Compute Tasks.
 - `contextName` - Compute context on which the requests will be called. If missing or not provided, defaults to `Job Execution Compute context`.
 - `requestHistoryLimit` - Request history limit. Increasing this limit may affect browser performance, especially with debug (logs) enabled. Default is 10.
 

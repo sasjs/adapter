@@ -4,6 +4,7 @@ import { fetchLog } from '../../utils'
 import { WriteStream } from '../../types'
 import { writeStream } from './writeStream'
 import { getLogger } from '../../utils/host'
+import { serverLinkChild } from '../../utils/serverLink'
 
 /**
  * Appends logs to a supplied write stream.
@@ -22,7 +23,8 @@ export async function saveLog(
   startLine: number,
   endLine: number,
   logFileStream?: WriteStream,
-  accessToken?: string
+  accessToken?: string,
+  tokenProvider?: () => Promise<string | undefined>
 ) {
   if (!accessToken) {
     throw new Error(
@@ -46,9 +48,10 @@ export async function saveLog(
   const log = await fetchLog(
     requestClient,
     accessToken,
-    `${jobLogUrl.href}/content`,
+    serverLinkChild(requestClient, jobLogUrl.href, 'content'),
     startLine,
-    endLine
+    endLine,
+    ...(tokenProvider ? ([tokenProvider] as const) : [])
   )
 
   logger.info(`Writing logs to ${logFileStream.path}`)

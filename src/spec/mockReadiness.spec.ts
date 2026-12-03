@@ -529,19 +529,15 @@ describe('adapter mock readiness', () => {
     await request
   })
 
-  it('waits when a per-call override points an unrelated adapter at the mock', async () => {
+  it('rejects a cross-origin per-call override before reaching the mock', async () => {
     const sasjs = new SASjs({
       serverUrl: 'https://other.example',
       serverType: ServerType.Sasjs
     })
-    const request = sasjs.request('service', null, {
-      serverUrl: location.origin
-    })
-    await new Promise((resolve) => setTimeout(resolve, 10))
+    await expect(
+      sasjs.request('service', null, { serverUrl: location.origin })
+    ).rejects.toThrow(/origin/i)
     expect(calls).toEqual([])
-    release({})
-    await request
-    expect(calls).toHaveLength(1)
   })
 
   it('does not delay a same-origin request outside the worker scope', async () => {

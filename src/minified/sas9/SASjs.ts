@@ -1,4 +1,5 @@
 import { validateInput, compareTimestamps } from '../../utils'
+import { isNode } from '../../utils/isNode'
 import { SASjsConfig, UploadFile, LoginMechanism } from '../../types'
 import { AuthManager } from '../../auth'
 import {
@@ -179,6 +180,17 @@ export default class SASjs {
     authConfig?: AuthConfig,
     extraResponseAttributes: ExtraResponseAttributes[] = []
   ) {
+    const grantType = (
+      authConfig as (AuthConfig & { grantType?: string }) | undefined
+    )?.grantType
+    if (grantType === 'client_credentials')
+      throw new Error(
+        isNode()
+          ? 'client_credentials is only supported for SAS Viya'
+          : 'client_credentials is only supported in Node'
+      )
+    if (grantType !== undefined && grantType !== 'authorization_code')
+      throw new Error('Unsupported OAuth grant type')
     config = {
       ...this.sasjsConfig,
       ...config

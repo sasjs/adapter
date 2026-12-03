@@ -31,4 +31,6 @@ export interface SessionVariable {
 export interface JobSessionManager {
   session: Session
   sessionManager: SessionManager
+  /** The execution caller takes responsibility for cleanup on polling failure. */
+  cleanupOnFailure?: boolean
 }

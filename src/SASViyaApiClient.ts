@@ -1,3 +1,4 @@
+import { AuthConfig } from './auth/AuthConfig'
 import { isRelativePath, isUri, isUrl } from './utils'
 import { joinFolderPath, normaliseFolderPath } from './utils/joinFolderPath'
 import NodeFormData from 'form-data'
@@ -20,14 +21,10 @@ import {
 } from './types/errors'
 import { SessionManager } from './SessionManager'
 import { ContextManager } from './ContextManager'
-import {
-  SasAuthResponse,
-  MacroVar,
-  AuthConfig,
-  ServerType
-} from '@sasjs/utils/types'
+import { SasAuthResponse, MacroVar, ServerType } from '@sasjs/utils/types'
 import { isAuthorizeFormRequired } from './auth/isAuthorizeFormRequired'
 import { RequestClient } from './request/RequestClient'
+import { pathSegment } from './utils/pathSegment'
 import { prefixMessage } from '@sasjs/utils/error'
 import { pollJobState } from './api/viya/pollJobState'
 import { getTokens, OnTokensRefreshed } from './auth/getTokens'
@@ -39,6 +36,14 @@ import { FileResource } from './types/FileResource'
 import { getLogger } from './utils/host'
 import { NotFoundError } from './types/errors/NotFoundError'
 import { validateForcedServicePack } from './utils/validateForcedServicePack'
+import { serverLink, serverLinkChild } from './utils/serverLink'
+
+class AccessTokenProviderError extends Error {
+  constructor(error: unknown) {
+    super(error instanceof Error ? error.message : String(error))
+    this.name = 'AccessTokenProviderError'
+  }
+}
 
 interface JobExecutionResult {
   result?: { result: object }
@@ -126,14 +131,72 @@ export class SASViyaApiClient {
   )
   private folderMap = new Map<string, Job[]>()
   private folderMapGeneration = 0
+  private usesAccessTokenProvider = false
 
   public invalidateFolderCache() {
     this.folderMapGeneration++
     this.folderMap.clear()
   }
+
   private fileExtensionMap = new Map<string, IViyaTypesExtensionInfo>()
   private boolExtensionMap = false // required in case the map has zero entries
   // after an attempt to populate it.
+
+  /** Return an independent client which obtains a token for each HTTP operation. */
+  public withAccessTokenProvider(provider: () => Promise<string> | string) {
+    const target = this.requestClient
+    const base =
+      this.serverUrl ||
+      target.getBaseUrl() ||
+      (typeof location !== 'undefined' ? location.href : '')
+    const positions: Record<string, number> = {
+      get: 1,
+      delete: 1,
+      post: 2,
+      put: 2,
+      patch: 2
+    }
+    const client = new Proxy(target, {
+      get(object, property) {
+        const value = Reflect.get(object, property, object)
+        if (typeof value !== 'function') return value
+        if (typeof property === 'string' && property in positions) {
+          return async (...args: any[]) => {
+            const destination = new URL(args[0], base)
+            if (destination.origin !== new URL(base).origin) {
+              throw new AccessTokenProviderError(
+                'Refusing to send a provider token to another origin'
+              )
+            }
+            let token: string
+            try {
+              token = await provider()
+            } catch {
+              throw new AccessTokenProviderError('Access token provider failed')
+            }
+            if (typeof token !== 'string' || !token.trim()) {
+              throw new AccessTokenProviderError(
+                'Access token provider must return a non-empty string'
+              )
+            }
+            args[positions[property]] = token
+            args[0] = destination.href
+            return value.apply(object, args)
+          }
+        }
+        return value.bind(object)
+      }
+    })
+    const result = new SASViyaApiClient(
+      this.serverUrl,
+      this.rootFolderName,
+      this.contextName,
+      client
+    )
+    result.usesAccessTokenProvider = true
+    result.debug = this.debug
+    return result
+  }
 
   /**
    * A helper method used to call appendRequest method of RequestClient
@@ -159,14 +222,13 @@ export class SASViyaApiClient {
   /**
    * Returns a list of jobs in the currently set root folder.
    */
-  public async getJobsInFolder(folderPath: string) {
+  public async getJobsInFolder(
+    folderPath: string,
+    accessToken?: string,
+    tokenProvider?: () => Promise<string | undefined>
+  ) {
     const path = this.folderMapKey(folderPath)
-    if (this.folderMap.get(path)) {
-      return this.folderMap.get(path)
-    }
-
-    await this.populateFolderMap(path)
-    return this.folderMap.get(path)
+    return this.fetchFolderMembers(path, accessToken, tokenProvider)
   }
 
   /**
@@ -179,13 +241,36 @@ export class SASViyaApiClient {
     }
   }
 
+  /** Dispose unused compute sessions when this client is replaced. */
+  public dispose(): void {
+    this.sessionManager.dispose()
+  }
+
   /**
    * Updates server URL and root folder name, if it was not set.
    * @param serverUrl - the URL of the server.
    * @param rootFolderName - the name for root folder.
    */
-  public setConfig(serverUrl: string, rootFolderName: string) {
-    if (serverUrl) this.serverUrl = serverUrl
+  public setConfig(
+    serverUrl: string,
+    rootFolderName: string,
+    contextName = this.contextName
+  ) {
+    if (serverUrl !== this.serverUrl || contextName !== this.contextName) {
+      if (serverUrl) isUrl(serverUrl)
+      this.sessionManager.dispose()
+      this.serverUrl = serverUrl
+      this.contextName = contextName
+      this.sessionManager = new SessionManager(
+        serverUrl,
+        contextName,
+        this.requestClient
+      )
+      this.sessionManager.debug = this.debug
+      this.contextManager = new ContextManager(serverUrl, this.requestClient)
+      this.fileExtensionMap.clear()
+      this.boolExtensionMap = false
+    }
     if (rootFolderName) this.rootFolderName = rootFolderName
   }
 
@@ -216,12 +301,28 @@ export class SASViyaApiClient {
    * Returns all compute contexts on this server that the user has access to.
    * @param authConfig - an access token, refresh token, client and secret for an authorized user.
    */
-  public async getExecutableContexts(authConfig?: AuthConfig) {
+  public async getExecutableContexts(
+    authConfig?: AuthConfig,
+    onTokensRefreshed?: OnTokensRefreshed
+  ) {
     const bindedExecuteScript = this.executeScript.bind(this)
 
     return await this.contextManager.getExecutableContexts(
       bindedExecuteScript,
-      authConfig
+      authConfig,
+      onTokensRefreshed
+    )
+  }
+
+  /** Return a structured result for each compute context probe. */
+  public async getContextAccessResults(
+    authConfig?: AuthConfig,
+    onTokensRefreshed?: OnTokensRefreshed
+  ) {
+    return this.contextManager.getContextAccessResults(
+      this.executeScript.bind(this),
+      authConfig,
+      onTokensRefreshed
     )
   }
 
@@ -252,7 +353,7 @@ export class SASViyaApiClient {
     }
 
     const { result: createdSession } = await this.requestClient.post<Session>(
-      `/compute/contexts/${executionContext.id}/sessions`,
+      `/compute/contexts/${pathSegment(executionContext.id)}/sessions`,
       {},
       accessToken
     )
@@ -365,25 +466,41 @@ export class SASViyaApiClient {
     pollOptions?: PollOptions,
     printPid = false,
     variables?: MacroVar,
-    onTokensRefreshed?: OnTokensRefreshed
+    onTokensRefreshed?: OnTokensRefreshed,
+    probeContextId?: string
   ): Promise<any> {
-    return executeOnComputeApi(
-      this.requestClient,
-      this.sessionManager,
-      this.rootFolderName,
-      jobPath,
-      linesOfCode,
-      contextName,
-      authConfig,
-      data,
-      debug,
-      expectWebout,
-      waitForResult,
-      pollOptions,
-      printPid,
-      variables,
-      onTokensRefreshed
-    )
+    const manager =
+      probeContextId || (contextName && contextName !== this.contextName)
+        ? new SessionManager(
+            this.serverUrl,
+            contextName,
+            this.requestClient,
+            probeContextId
+          )
+        : this.sessionManager
+    if (probeContextId) manager.dispose()
+    manager.debug = this.debug
+    try {
+      return await executeOnComputeApi(
+        this.requestClient,
+        manager,
+        this.rootFolderName,
+        jobPath,
+        linesOfCode,
+        contextName,
+        authConfig,
+        data,
+        debug,
+        expectWebout,
+        waitForResult,
+        pollOptions,
+        printPid,
+        variables,
+        onTokensRefreshed
+      )
+    } finally {
+      if (manager !== this.sessionManager) manager.dispose()
+    }
   }
 
   /**
@@ -410,7 +527,7 @@ export class SASViyaApiClient {
     })
 
     return await this.requestClient
-      .get<string>(`${this.serverUrl}${fileUri}/content`, accessToken)
+      .get<string>(`${fileUri}/content`, accessToken)
       .then((res) => res.result)
   }
 
@@ -441,10 +558,7 @@ export class SASViyaApiClient {
 
     // Fetch the file resource details to get the Etag and content type
     const { result: originalFileResource, etag } =
-      await this.requestClient.get<FileResource>(
-        `${this.serverUrl}${fileUri}`,
-        accessToken
-      )
+      await this.requestClient.get<FileResource>(fileUri, accessToken)
 
     if (!originalFileResource || !etag)
       throw new Error(
@@ -452,15 +566,10 @@ export class SASViyaApiClient {
       )
 
     return await this.requestClient
-      .put<FileResource>(
-        `${this.serverUrl}${fileUri}/content`,
-        content,
-        accessToken,
-        {
-          'If-Match': etag,
-          'Content-Type': originalFileResource.contentType
-        }
-      )
+      .put<FileResource>(`${fileUri}/content`, content, accessToken, {
+        'If-Match': etag,
+        'Content-Type': originalFileResource.contentType
+      })
       .then((res) => res.result)
   }
 
@@ -660,7 +769,7 @@ export class SASViyaApiClient {
         }
         // and apply the patch
         const patched = await this.requestClient.patch<File>(
-          `${fileUri}`,
+          serverLink(this.requestClient, fileUri),
           filePatch,
           accessToken,
           patchHeaders
@@ -955,7 +1064,7 @@ export class SASViyaApiClient {
           `Parent folder '${newFolderName}' has been successfully created.`
         )
 
-        parentFolderUri = `/folders/folders/${parentFolder.id}`
+        parentFolderUri = `/folders/folders/${pathSegment(parentFolder.id)}`
       }
     }
 
@@ -1022,7 +1131,12 @@ export class SASViyaApiClient {
     //
     // A caller may have given a URI instead of a path, in which case there is no
     // key to file it under - and the previous code filed it under "undefined/name".
-    if (parentFolderPath) {
+    if (
+      parentFolderPath &&
+      !isNode() &&
+      !accessToken &&
+      !this.usesAccessTokenProvider
+    ) {
       this.folderMap.set(
         this.folderMapKey(joinFolderPath(parentFolderPath, folderName)),
         []
@@ -1165,7 +1279,9 @@ export class SASViyaApiClient {
    * @param accessToken - an access token for authorizing the request.
    */
   public async deleteClient(clientId: string, accessToken?: string) {
-    const url = this.serverUrl + `/oauth/clients/${clientId}`
+    const url =
+      this.serverUrl +
+      `/oauth/clients/${isNode() || this.requestClient.isDeploymentTransport() ? pathSegment(clientId) : clientId}`
     const headers: any = {}
     if (accessToken) {
       headers.Authorization = `Bearer ${accessToken}`
@@ -1203,6 +1319,17 @@ export class SASViyaApiClient {
     onTokensRefreshed?: OnTokensRefreshed
   ) {
     let access_token = (authConfig || {}).access_token
+    const tokenProvider = authConfig
+      ? async () =>
+          (
+            await getTokens(
+              this.requestClient,
+              authConfig,
+              ServerType.SasViya,
+              onTokensRefreshed
+            )
+          ).access_token
+      : undefined
     if (authConfig) {
       ;({ access_token } = await getTokens(
         this.requestClient,
@@ -1225,11 +1352,13 @@ export class SASViyaApiClient {
       ? `${this.rootFolderName}/${folderPath}`
       : folderPath
 
-    await this.populateFolderMap(fullFolderPath, access_token).catch((err) => {
+    const jobFolder = await this.fetchFolderMembers(
+      this.folderMapKey(fullFolderPath),
+      access_token,
+      tokenProvider
+    ).catch((err) => {
       throw prefixMessage(err, 'Error while populating folder map. ')
     })
-
-    const jobFolder = this.folderMap.get(this.folderMapKey(fullFolderPath))
 
     if (!jobFolder) {
       throw new Error(
@@ -1256,8 +1385,8 @@ export class SASViyaApiClient {
 
       const { result: jobDefinition } = await this.requestClient
         .get<JobDefinition>(
-          `${this.serverUrl}${jobDefinitionLink.href}`,
-          access_token
+          serverLink(this.requestClient, jobDefinitionLink.href),
+          tokenProvider ? await tokenProvider() : access_token
         )
         .catch((err) => {
           throw prefixMessage(err, 'Error while getting job definition. ')
@@ -1307,6 +1436,17 @@ export class SASViyaApiClient {
     onTokensRefreshed?: OnTokensRefreshed
   ): Promise<JobExecutionResult> {
     let access_token = (authConfig || {}).access_token
+    const tokenProvider = authConfig
+      ? async () =>
+          (
+            await getTokens(
+              this.requestClient,
+              authConfig,
+              ServerType.SasViya,
+              onTokensRefreshed
+            )
+          ).access_token
+      : undefined
 
     if (authConfig) {
       ;({ access_token } = await getTokens(
@@ -1330,9 +1470,11 @@ export class SASViyaApiClient {
       ? `${this.rootFolderName}/${folderPath}`
       : folderPath
 
-    await this.populateFolderMap(fullFolderPath, access_token)
-
-    const jobFolder = this.folderMap.get(this.folderMapKey(fullFolderPath))
+    const jobFolder = await this.fetchFolderMembers(
+      this.folderMapKey(fullFolderPath),
+      access_token,
+      tokenProvider
+    )
     if (!jobFolder) {
       throw new Error(
         `The folder '${fullFolderPath}' was not found on '${this.serverUrl}'.`
@@ -1343,7 +1485,12 @@ export class SASViyaApiClient {
 
     let files: any[] = []
     if (data && Object.keys(data).length) {
-      files = await this.uploadTables(data, access_token)
+      files = await uploadTables(
+        this.requestClient,
+        data,
+        access_token,
+        tokenProvider
+      )
     }
 
     if (!jobToExecute) throw new Error(`Job was not found.`)
@@ -1353,8 +1500,8 @@ export class SASViyaApiClient {
     )?.href
 
     const { result: jobDefinition } = await this.requestClient.get<Job>(
-      `${this.serverUrl}${jobDefinitionLink}`,
-      access_token
+      serverLink(this.requestClient, jobDefinitionLink!),
+      tokenProvider ? await tokenProvider() : access_token
     )
 
     const jobArguments: { [key: string]: any } = {
@@ -1376,7 +1523,7 @@ export class SASViyaApiClient {
 
     files.forEach((fileInfo, index) => {
       jobArguments[`_webin_fileuri${index + 1}`] =
-        `/files/files/${fileInfo.file.id}`
+        `/files/files/${pathSegment(fileInfo.file.id)}`
       jobArguments[`_webin_name${index + 1}`] = fileInfo.tableName
     })
 
@@ -1396,7 +1543,7 @@ export class SASViyaApiClient {
     const { result: postedJob } = await this.requestClient.post<Job>(
       `${this.serverUrl}/jobExecution/jobs?_action=wait`,
       postJobRequestBody,
-      access_token
+      tokenProvider ? await tokenProvider() : access_token
     )
 
     const jobStatus = await this.pollJobState(
@@ -1408,9 +1555,18 @@ export class SASViyaApiClient {
       throw prefixMessage(err, 'Error while polling job status. ')
     })
 
+    if (authConfig) {
+      ;({ access_token } = await getTokens(
+        this.requestClient,
+        authConfig,
+        ServerType.SasViya,
+        onTokensRefreshed
+      ))
+    }
+
     const { result: currentJob } = await this.requestClient.get<Job>(
-      `${this.serverUrl}/jobExecution/jobs/${postedJob.id}`,
-      access_token
+      `${this.serverUrl}/jobExecution/jobs/${pathSegment(postedJob.id)}`,
+      tokenProvider ? await tokenProvider() : access_token
     )
 
     let jobResult
@@ -1421,15 +1577,18 @@ export class SASViyaApiClient {
 
     if (resultLink) {
       jobResult = await this.requestClient.get<any>(
-        `${this.serverUrl}${resultLink}/content`,
-        access_token,
+        serverLinkChild(this.requestClient, resultLink, 'content'),
+        tokenProvider ? await tokenProvider() : access_token,
         'text/plain'
       )
     }
 
     if (debug && logLink) {
       log = await this.requestClient
-        .get<any>(`${this.serverUrl}${logLink.href}/content`, access_token)
+        .get<any>(
+          serverLinkChild(this.requestClient, logLink.href, 'content'),
+          tokenProvider ? await tokenProvider() : access_token
+        )
         .then((res: any) => res.result.items.map((i: any) => i.line).join('\n'))
     }
 
@@ -1452,13 +1611,7 @@ export class SASViyaApiClient {
     return executionResult
   }
 
-  /**
-   * The key `folderMap` stores a folder's members under.
-   *
-   * Normalised, so a caller's '//app' and its own '/app' are one key: the map is
-   * written by populateFolderMap and read by four other methods, and a path that
-   * needs normalising must not miss its own entry.
-   */
+  /** Normalise relative and absolute folder paths before querying the server. */
   private folderMapKey(folderPath: string) {
     return normaliseFolderPath(
       isRelativePath(folderPath)
@@ -1467,19 +1620,24 @@ export class SASViyaApiClient {
     )
   }
 
-  private async populateFolderMap(
-    folderPath: string,
-    accessToken?: string
-  ): Promise<void> {
-    const path = this.folderMapKey(folderPath)
-    if (this.folderMap.get(path)) {
-      return
-    }
-
+  private async fetchFolderMembers(
+    path: string,
+    accessToken?: string,
+    tokenProvider?: () => Promise<string | undefined>
+  ): Promise<Job[]> {
     const generation = this.folderMapGeneration
+    const cacheable =
+      !isNode() &&
+      !accessToken &&
+      !tokenProvider &&
+      !this.usesAccessTokenProvider
+    if (cacheable && this.folderMap.has(path)) return this.folderMap.get(path)!
     const url = '/folders/folders/@item?path=' + path
     const { result: folder } = await this.requestClient
-      .get<Folder>(`${url}`, accessToken)
+      .get<Folder>(
+        `${url}`,
+        tokenProvider ? await tokenProvider() : accessToken
+      )
       .catch((err) => {
         throw prefixMessage(err, 'Error while getting folder. ')
       })
@@ -1490,21 +1648,19 @@ export class SASViyaApiClient {
 
     const { result: members } = await this.requestClient
       .get<{ items: any[] }>(
-        `/folders/folders/${folder.id}/members?limit=${
+        `/folders/folders/${pathSegment(folder.id)}/members?limit=${
           folder.memberCount < 500 ? 500 : folder.memberCount
         }`, // this is a fix for https://github.com/sasjs/adapter/issues/669
-        accessToken
+        tokenProvider ? await tokenProvider() : accessToken
       )
       .catch((err) => {
         throw prefixMessage(err, 'Error while getting members. ')
       })
 
-    const itemsAtRoot = members.items
-
-    if (generation !== this.folderMapGeneration) {
-      return this.populateFolderMap(path, accessToken)
-    }
-    this.folderMap.set(path, itemsAtRoot)
+    if (generation !== this.folderMapGeneration)
+      return this.fetchFolderMembers(path, accessToken, tokenProvider)
+    if (cacheable) this.folderMap.set(path, members.items as Job[])
+    return members.items as Job[]
   }
 
   private async pollJobState(
@@ -1542,7 +1698,11 @@ export class SASViyaApiClient {
     const { result: folder } = await this.requestClient
       .get<Folder>(`${this.serverUrl}${url}`, accessToken)
       .catch((err) => {
-        if (err instanceof CertificateError) throw err
+        if (
+          err instanceof CertificateError ||
+          err instanceof AccessTokenProviderError
+        )
+          throw err
         return { result: null }
       })
 
@@ -1556,7 +1716,7 @@ export class SASViyaApiClient {
 
     if (!folderDetails) return undefined
 
-    return `/folders/folders/${folderDetails.id}`
+    return `/folders/folders/${pathSegment(folderDetails.id)}`
   }
 
   private async getFileUri(
@@ -1580,7 +1740,7 @@ export class SASViyaApiClient {
     if (!fileUri)
       throw new Error(`File ${fileName} not found in folder: ${folderPath}`)
 
-    return fileUri
+    return serverLink(this.requestClient, fileUri)
   }
 
   private async getRecycleBinUri(accessToken?: string) {
@@ -1589,13 +1749,17 @@ export class SASViyaApiClient {
     const { result: folder } = await this.requestClient
       .get<Folder>(`${this.serverUrl}${url}`, accessToken)
       .catch((err) => {
-        if (err instanceof CertificateError) throw err
+        if (
+          err instanceof CertificateError ||
+          err instanceof AccessTokenProviderError
+        )
+          throw err
         return { result: null }
       })
 
     if (!folder) return undefined
 
-    return `/folders/folders/${folder.id}`
+    return `/folders/folders/${pathSegment(folder.id)}`
   }
 
   /**

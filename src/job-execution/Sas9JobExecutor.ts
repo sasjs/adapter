@@ -6,6 +6,8 @@ import { convertToCSV, isRelativePath } from '../utils'
 import { BaseJobExecutor } from './JobExecutor'
 import { Sas9RequestClient } from '../request/Sas9RequestClient'
 import { RequestClient } from '../request/RequestClient'
+import { AuthConfig } from '../auth/AuthConfig'
+import { isNode } from '../utils/isNode'
 
 /**
  * Job executor for SAS9 servers for use in Node.js environments.
@@ -31,7 +33,24 @@ export class Sas9JobExecutor extends BaseJobExecutor {
     this.sas9RequestClient = new Sas9RequestClient(serverUrl, httpsAgentOptions)
   }
 
-  async execute(sasJob: string, data: any, config: any) {
+  async execute(
+    sasJob: string,
+    data: any,
+    config: any,
+    _loginRequiredCallback?: any,
+    authConfig?: AuthConfig
+  ) {
+    const grantType = (
+      authConfig as (AuthConfig & { grantType?: string }) | undefined
+    )?.grantType
+    if (grantType === 'client_credentials')
+      throw new Error(
+        isNode()
+          ? 'client_credentials is only supported for SAS Viya'
+          : 'client_credentials is only supported in Node'
+      )
+    if (grantType !== undefined && grantType !== 'authorization_code')
+      throw new Error('Unsupported OAuth grant type')
     const program = isRelativePath(sasJob)
       ? config.appLoc
         ? config.appLoc.replace(/\/?$/, '/') + sasJob.replace(/^\//, '')

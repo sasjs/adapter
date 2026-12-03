@@ -26,6 +26,7 @@ describe('forced whole-app deployment over HTTP', () => {
   let newContents: string[]
   let folders: Record<string, FolderState>
   let events: string[]
+  let authorizations: string[]
   let appStatus: number
   let fileStatus: number
   let recycleStatus: number
@@ -88,6 +89,7 @@ describe('forced whole-app deployment over HTTP', () => {
       }
     }
     events = []
+    authorizations = []
     appStatus = 200
     fileStatus = 201
     folderStatus = 201
@@ -138,6 +140,7 @@ describe('forced whole-app deployment over HTTP', () => {
         const body = Buffer.concat(chunks).toString()
         res.setHeader('Content-Type', 'application/json')
         events.push(`${req.method} ${url.pathname}${url.search}`)
+        authorizations.push(req.headers.authorization || '')
         if (url.pathname === '/folders/folders/@item') {
           const path = url.searchParams.get('path')
           if (path === `${parentPath}/${targetName}` && appStatus !== 200) {
@@ -782,6 +785,26 @@ describe('forced whole-app deployment over HTTP', () => {
       expect(events.some((e) => e.startsWith('POST '))).toBe(false)
     }
   )
+
+  it('refreshes the provider token for each forced-deployment HTTP request', async () => {
+    const sasjs = new SASjs({
+      serverUrl: origin,
+      serverType: ServerType.SasViya,
+      appLoc: '/Public/app'
+    })
+    let serial = 0
+    await sasjs.deployServicePack(
+      { members: [] },
+      undefined,
+      undefined,
+      () => `token-${++serial}`,
+      true
+    )
+    expect(authorizations.length).toBeGreaterThan(3)
+    expect(authorizations).toEqual(
+      authorizations.map((_, index) => `Bearer token-${index + 1}`)
+    )
+  })
 
   it('fails closed on an omitted optional recycle count before mutation', async () => {
     omitListCount = true

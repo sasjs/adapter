@@ -1,4 +1,5 @@
-import { AuthConfig, ServerType } from '@sasjs/utils/types'
+import { AuthConfig } from '../auth/AuthConfig'
+import { ServerType } from '@sasjs/utils/types'
 import { SASViyaApiClient } from '../SASViyaApiClient'
 import {
   ErrorResponse,
@@ -26,11 +27,27 @@ export class JesJobExecutor extends BaseJobExecutor {
     authConfig?: AuthConfig,
     extraResponseAttributes: ExtraResponseAttributes[] = []
   ) {
+    if (
+      (authConfig as (AuthConfig & { grantType?: string }) | undefined)
+        ?.grantType === 'client_credentials' &&
+      config.serverType !== undefined &&
+      config.serverType !== ServerType.SasViya
+    )
+      throw new Error('client_credentials is only supported for SAS Viya')
     const loginCallback = loginRequiredCallback || (() => Promise.resolve())
 
     const requestPromise = new Promise((resolve, reject) => {
       this.sasViyaApiClient
-        ?.executeJob(sasJob, config.contextName, config.debug, data, authConfig)
+        ?.executeJob(
+          sasJob,
+          config.contextName,
+          config.debug,
+          data,
+          authConfig,
+          ...(config.onTokensRefreshed
+            ? ([config.onTokensRefreshed] as const)
+            : [])
+        )
         .then((response: any) => {
           this.sasViyaApiClient.appendRequest(response, sasJob, config.debug)
 

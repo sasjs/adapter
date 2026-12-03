@@ -1,8 +1,18 @@
+import { getTokens, OnTokensRefreshed } from './auth/getTokens'
+import { AuthConfig } from './auth/AuthConfig'
 import { Context, EditContextInput, ContextAllAttributes } from './types'
 import { isUrl } from './utils'
+import { pathSegment } from './utils/pathSegment'
 import { prefixMessage } from '@sasjs/utils/error'
 import { RequestClient } from './request/RequestClient'
-import { AuthConfig } from '@sasjs/utils/types'
+import { ContextSessionDeniedError } from './types/errors/ContextSessionDeniedError'
+import { isNode } from './utils/isNode'
+
+/** A failed probe is not evidence of denial unless session creation returned 403. */
+export type ContextAccessResult =
+  | { status: 'accessible'; context: Context }
+  | { status: 'inaccessible'; context: Context }
+  | { status: 'error'; context: Context; error: unknown }
 
 export class ContextManager {
   private defaultComputeContexts = [
@@ -259,7 +269,7 @@ export class ContextManager {
 
     const { result: context, etag } = await this.requestClient
       .get<Context>(
-        `${this.serverUrl}/compute/contexts/${originalContext.id}`,
+        `${this.serverUrl}/compute/contexts/${pathSegment(originalContext.id)}`,
         accessToken
       )
       .catch((err) => {
@@ -276,7 +286,7 @@ export class ContextManager {
     // is required to be able to update it
     // https://developer.sas.com/apis/rest/Compute/#update-a-context-definition
     return await this.requestClient.put<Context>(
-      `/compute/contexts/${context.id}`,
+      `/compute/contexts/${pathSegment(context.id)}`,
       {
         ...context,
         ...editedContext,
@@ -320,7 +330,7 @@ export class ContextManager {
   ): Promise<ContextAllAttributes> {
     const { result: context } = await this.requestClient
       .get<ContextAllAttributes>(
-        `${this.serverUrl}/compute/contexts/${contextId}`,
+        `${this.serverUrl}/compute/contexts/${pathSegment(contextId)}`,
         accessToken
       )
       .catch((err) => {
@@ -332,29 +342,34 @@ export class ContextManager {
 
   public async getExecutableContexts(
     executeScript: Function,
-    authConfig?: AuthConfig
+    authConfig?: AuthConfig,
+    onTokensRefreshed?: OnTokensRefreshed
   ) {
-    const { result: contexts } = await this.requestClient
-      .get<{
-        items: Context[]
-      }>(
-        `${this.serverUrl}/compute/contexts?limit=10000`,
-        authConfig?.access_token
-      )
-      .catch((err) => {
-        throw prefixMessage(err, 'Error while fetching compute contexts.')
-      })
-
-    const contextsList = contexts.items || []
-    const executableContexts: any[] = []
-
-    const promises = contextsList.map((context: any) => {
-      const linesOfCode = ['%put &=sysuserid;']
-
-      return () =>
-        executeScript(
+    const grantType = (
+      authConfig as (AuthConfig & { grantType?: string }) | undefined
+    )?.grantType
+    if (
+      grantType !== undefined &&
+      grantType !== 'authorization_code' &&
+      grantType !== 'client_credentials'
+    )
+      throw new Error('Unsupported OAuth grant type')
+    if (!isNode() && grantType === 'client_credentials')
+      throw new Error('client_credentials is only supported in Node')
+    if (!isNode() && !this.requestClient.isDeploymentTransport?.()) {
+      const { result: contexts } = await this.requestClient
+        .get<{ items?: Context[] }>(
+          `${this.serverUrl}/compute/contexts?limit=10000`,
+          authConfig?.access_token
+        )
+        .catch((err) => {
+          throw prefixMessage(err, 'Error while fetching compute contexts.')
+        })
+      const executable: Context[] = []
+      for (const context of contexts.items || []) {
+        const result = await executeScript(
           `test-${context.name}`,
-          linesOfCode,
+          ['%put &=sysuserid;'],
           context.name,
           authConfig,
           null,
@@ -362,42 +377,118 @@ export class ContextManager {
           true,
           true
         ).catch((err: any) => err)
-    })
-
-    let results: any[] = []
-
-    for (const promise of promises) results.push(await promise())
-
-    results.forEach((result: any, index: number) => {
-      if (result && result.log) {
-        try {
-          const resultParsed = result.log
-          let sysUserId = ''
-
-          const sysUserIdLog = resultParsed
-            .split('\n')
-            .find((line: string) => line.startsWith('SYSUSERID='))
-
-          if (sysUserIdLog) {
-            sysUserId = sysUserIdLog.replace('SYSUSERID=', '')
-
-            executableContexts.push({
-              createdBy: contextsList[index].createdBy,
-              id: contextsList[index].id,
-              name: contextsList[index].name,
-              version: contextsList[index].version,
-              attributes: {
-                sysUserId
-              }
-            })
-          }
-        } catch (error) {
-          throw error
-        }
+        const line = result?.log
+          ?.split('\n')
+          .find((s: string) => s.startsWith('SYSUSERID='))
+        if (line)
+          executable.push({
+            createdBy: context.createdBy,
+            id: context.id,
+            name: context.name,
+            version: context.version,
+            attributes: { sysUserId: line.replace('SYSUSERID=', '') }
+          })
       }
-    })
+      return executable
+    }
+    const results = await this.getContextAccessResults(
+      executeScript,
+      authConfig,
+      onTokensRefreshed
+    )
+    return results
+      .filter((result) => result.status === 'accessible')
+      .map((result) => result.context)
+  }
 
-    return executableContexts
+  /** Probe each context. Listing failures reject; probe failures are returned. */
+  public async getContextAccessResults(
+    executeScript: Function,
+    authConfig?: AuthConfig,
+    onTokensRefreshed?: OnTokensRefreshed
+  ): Promise<ContextAccessResult[]> {
+    let accessToken: string | undefined
+    try {
+      accessToken = authConfig
+        ? (
+            await getTokens(
+              this.requestClient,
+              authConfig,
+              undefined,
+              onTokensRefreshed
+            )
+          ).access_token
+        : undefined
+    } catch {
+      throw new Error('Unable to authenticate compute context listing.')
+    }
+    const { result: contexts } = await this.requestClient
+      .get<{
+        items: Context[]
+      }>(`${this.serverUrl}/compute/contexts?limit=10000`, accessToken)
+      .catch(() => {
+        throw new Error('Error while fetching compute contexts.')
+      })
+
+    if (!contexts || !Array.isArray(contexts.items))
+      throw new Error('Invalid compute context listing response.')
+    const results: ContextAccessResult[] = []
+    for (const item of contexts.items) {
+      if (
+        !item ||
+        typeof item.id !== 'string' ||
+        !item.id ||
+        typeof item.name !== 'string'
+      )
+        throw new Error('Invalid compute context listing response.')
+      const context: Context = {
+        createdBy: item.createdBy,
+        id: item.id,
+        name: item.name,
+        version: item.version,
+        attributes: {}
+      }
+      try {
+        const result = await executeScript(
+          `test-${context.name}`,
+          ['%put &=sysuserid;'],
+          context.name,
+          authConfig,
+          null,
+          true,
+          false,
+          true,
+          undefined,
+          false,
+          undefined,
+          onTokensRefreshed,
+          context.id
+        )
+        const line =
+          typeof result?.log === 'string'
+            ? result.log
+                .split('\n')
+                .find((s: string) => s.startsWith('SYSUSERID='))
+            : undefined
+        if (!line || !line.slice('SYSUSERID='.length).trim())
+          throw new Error('Context probe did not return SYSUSERID.')
+        context.attributes = {
+          sysUserId: line.slice('SYSUSERID='.length).trim()
+        }
+        results.push({ status: 'accessible', context })
+      } catch (error) {
+        results.push(
+          error instanceof ContextSessionDeniedError
+            ? { status: 'inaccessible', context }
+            : {
+                status: 'error',
+                context,
+                error: new Error('Context probe failed.')
+              }
+        )
+      }
+    }
+    return results
   }
 
   public async deleteComputeContext(contextName: string, accessToken?: string) {
@@ -421,7 +512,7 @@ export class ContextManager {
     const context = await this.getComputeContextByName(contextName, accessToken)
 
     return await this.requestClient.delete<Context>(
-      `${this.serverUrl}/compute/contexts/${context.id}`,
+      `${this.serverUrl}/compute/contexts/${pathSegment(context.id)}`,
       accessToken
     )
   }
