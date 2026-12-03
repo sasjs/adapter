@@ -109,6 +109,17 @@ sasJs.logIn('USERNAME','PASSWORD'
 
 More examples of using authentication, and more, can be found in the [SASjs Seed Apps](https://github.com/search?q=topic%3Asasjs-app+org%3Asasjs+fork%3Atrue) on github.
 
+### Viya client credentials
+
+For noninteractive Viya execution, supply an application identity as `authConfig`:
+
+```typescript
+const auth = { grantType: 'client_credentials' as const, client: 'client-id', secret: 'client-secret' }
+await sasJs.executeScript({ linesOfCode: ['%put hello;'], authConfig: auth })
+```
+
+The adapter requests an access token from SASLogon and reacquires it on expiry; this grant does not use a refresh token. The Viya client must have the permissions required by the requested operations. `SASViyaApiClient.withAccessTokenProvider(provider)` returns an independent client resolving a token per HTTP operation. `deployServicePack` also accepts such a provider in place of its access-token argument.
+
 ### SAS 9 credentials (deprecated)
 
 Earlier versions logged into SAS 9 by passing a username and password, which were appended to the `_program` URL as `_username` and `_password`. This is deprecated.

@@ -15,7 +15,8 @@ import { extractWeboutBlob } from './extractWeboutBlob'
 export const parseSasViyaDebugResponse = async (
   response: string,
   requestClient: RequestClient,
-  serverUrl: string
+  serverUrl: string,
+  accessToken?: string
 ) => {
   // On viya 3.5, iframe is like <iframe style="width: 99%; height: 500px" src="..."></iframe>
   // On viya 4, iframe is like <iframe style="width: 99%; height: 500px; background-color:Canvas;" src=...></iframe>
@@ -29,7 +30,7 @@ export const parseSasViyaDebugResponse = async (
 
   if (jsonUrl) {
     return requestClient
-      .get(serverUrl + jsonUrl, undefined, 'text/plain')
+      .get(serverUrl + jsonUrl, accessToken, 'text/plain')
       .then((res: any) => getValidJson(res.result))
   }
 

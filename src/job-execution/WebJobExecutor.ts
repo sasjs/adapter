@@ -1,9 +1,6 @@
+import { AuthConfig } from '../auth/AuthConfig'
 import NodeFormData from 'form-data'
-import {
-  AuthConfig,
-  ExtraResponseAttributes,
-  ServerType
-} from '@sasjs/utils/types'
+import { ExtraResponseAttributes, ServerType } from '@sasjs/utils/types'
 import {
   ErrorResponse,
   JobExecutionError,
@@ -12,6 +9,7 @@ import {
 import { generateFileUploadForm } from '../file/generateFileUploadForm'
 import { generateTableUploadForm } from '../file/generateTableUploadForm'
 import { RequestClient } from '../request/RequestClient'
+import { getTokens } from '../auth/getTokens'
 import { SASViyaApiClient } from '../SASViyaApiClient'
 import {
   isRelativePath,
@@ -58,10 +56,17 @@ export class WebJobExecutor extends BaseJobExecutor {
       : sasJob
     let apiUrl = `${config.serverUrl}${this.jobsPath}/?${'_program=' + program}`
 
+    const clientCredentials =
+      config.serverType === ServerType.SasViya &&
+      (authConfig as (AuthConfig & { grantType?: string }) | undefined)
+        ?.grantType === 'client_credentials'
     if (config.serverType === ServerType.SasViya) {
       let jobUri
       try {
-        jobUri = await this.getJobUri(program)
+        jobUri = await this.getJobUri(
+          program,
+          clientCredentials ? authConfig : undefined
+        )
       } catch (e: any) {
         return new Promise(async (resolve, reject) => {
           if (e instanceof LoginRequiredError) {
@@ -194,6 +199,8 @@ export class WebJobExecutor extends BaseJobExecutor {
           }`
         : 'multipart/form-data'
 
+    if (clientCredentials && authConfig)
+      await getTokens(this.requestClient, authConfig)
     const requestPromise = new Promise((resolve, reject) => {
       this.requestClient!.post(
         apiUrl,
@@ -224,7 +231,11 @@ export class WebJobExecutor extends BaseJobExecutor {
                     : await parseSasViyaDebugResponse(
                         res.result,
                         this.requestClient,
-                        this.serverUrl
+                        this.serverUrl,
+                        clientCredentials && authConfig
+                          ? (await getTokens(this.requestClient, authConfig))
+                              .access_token
+                          : authConfig?.access_token
                       )
                 break
               case ServerType.Sas9:
@@ -297,7 +308,7 @@ export class WebJobExecutor extends BaseJobExecutor {
     return requestParams
   }
 
-  private async getJobUri(sasJob: string) {
+  private async getJobUri(sasJob: string, authConfig?: AuthConfig) {
     if (!this.sasViyaApiClient) return ''
     let uri = ''
 
@@ -313,7 +324,13 @@ export class WebJobExecutor extends BaseJobExecutor {
       throw new Error('Job name is empty, null or undefined.')
     }
 
-    const locJobs = await this.sasViyaApiClient.getJobsInFolder(folderPath)
+    const api = authConfig
+      ? this.sasViyaApiClient.withAccessTokenProvider(
+          async () =>
+            (await getTokens(this.requestClient, authConfig)).access_token!
+        )
+      : this.sasViyaApiClient
+    const locJobs = await api.getJobsInFolder(folderPath)
     if (locJobs) {
       const job = locJobs.find(
         (el: any) => el.name === jobName && el.contentType === 'jobDefinition'

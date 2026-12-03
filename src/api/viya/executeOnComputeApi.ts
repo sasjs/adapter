@@ -1,5 +1,6 @@
+import { AuthConfig } from '../../auth/AuthConfig'
 import { timestampToYYYYMMDDHHMMSS } from '@sasjs/utils/time'
-import { AuthConfig, MacroVar, ServerType } from '@sasjs/utils/types'
+import { MacroVar, ServerType } from '@sasjs/utils/types'
 import { prefixMessage } from '@sasjs/utils/error'
 import {
   PollOptions,
