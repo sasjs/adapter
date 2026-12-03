@@ -1,10 +1,6 @@
+import { AuthConfig } from './auth/AuthConfig'
 import NodeFormData from 'form-data'
-import {
-  AuthConfig,
-  MacroVar,
-  ServerType,
-  ServicePackSASjs
-} from '@sasjs/utils/types'
+import { MacroVar, ServerType, ServicePackSASjs } from '@sasjs/utils/types'
 import { prefixMessage } from '@sasjs/utils/error'
 import { ExecutionQuery, Job, PollOptions } from './types'
 import { OnTokensRefreshed } from './auth/getTokens'

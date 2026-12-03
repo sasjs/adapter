@@ -25,10 +25,10 @@ import {
 } from './apiBasePath'
 import { AuthManager } from './auth'
 import { OnTokensRefreshed } from './auth/getTokens'
+import { AuthConfig } from './auth/AuthConfig'
 import {
   ServerType,
   MacroVar,
-  AuthConfig,
   ExtraResponseAttributes,
   SasAuthResponse,
   AuthConfigSas9
@@ -923,11 +923,15 @@ export default class SASjs {
     serviceJson: any,
     appLoc?: string,
     serverUrl?: string,
-    accessToken?: string,
+    accessToken?: string | (() => Promise<string> | string),
     isForced = false,
     onProgress?: (progress: DeployProgress) => void
   ) {
     this.isMethodSupported('deployServicePack', [ServerType.SasViya])
+    const tokenProvider =
+      typeof accessToken === 'function' ? accessToken : undefined
+    const staticToken =
+      typeof accessToken === 'string' ? accessToken : undefined
 
     let sasApiClient: any = null
 
@@ -993,17 +997,18 @@ export default class SASjs {
       if (serverUrl === this.sasjsConfig.serverUrl)
         deploymentClient.copyCsrfFrom(this.requestClient!)
       deploymentClient.restrictDeploymentTransport()
-      const api = new SASViyaApiClient(
+      let api = new SASViyaApiClient(
         serverUrl!,
         appLoc!,
         this.sasjsConfig.contextName,
         deploymentClient
       )
+      if (tokenProvider) api = api.withAccessTokenProvider(tokenProvider)
       this.sasViyaApiClient?.invalidateFolderCache()
       try {
         const { parentId, recycled } = await api.recycleDeploymentFolder(
           appLoc!,
-          accessToken
+          staticToken
         )
         try {
           const parent = appLoc!.slice(0, appLoc!.lastIndexOf('/'))
@@ -1012,7 +1017,7 @@ export default class SASjs {
             name,
             parent,
             `/folders/folders/${parentId}`,
-            accessToken,
+            staticToken,
             false
           )
           if (
@@ -1029,7 +1034,7 @@ export default class SASjs {
           await this.createFoldersAndServices(
             appLoc!,
             serviceJson.members,
-            accessToken,
+            staticToken,
             api,
             false,
             {
@@ -1063,10 +1068,14 @@ export default class SASjs {
 
     const members = serviceJson.members
 
+    if (tokenProvider)
+      sasApiClient = (
+        sasApiClient || this.sasViyaApiClient!
+      ).withAccessTokenProvider(tokenProvider)
     await this.createFoldersAndServices(
       appLoc,
       members,
-      accessToken,
+      staticToken,
       sasApiClient,
       isForced,
       { onProgress, index: 0, total: countMembers(members), strict: false }

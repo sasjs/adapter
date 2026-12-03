@@ -1,9 +1,6 @@
+import { AuthConfig } from '../auth/AuthConfig'
 import NodeFormData from 'form-data'
-import {
-  AuthConfig,
-  ExtraResponseAttributes,
-  ServerType
-} from '@sasjs/utils/types'
+import { ExtraResponseAttributes, ServerType } from '@sasjs/utils/types'
 import {
   ErrorResponse,
   JobExecutionError,

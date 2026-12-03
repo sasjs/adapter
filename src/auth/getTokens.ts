@@ -1,9 +1,10 @@
+import { AuthConfig } from './AuthConfig'
 import {
   isAccessTokenExpiring,
   isRefreshTokenExpiring,
   hasTokenExpired
 } from '@sasjs/utils/auth'
-import { AuthConfig, ServerType } from '@sasjs/utils/types'
+import { ServerType } from '@sasjs/utils/types'
 import { RequestClient } from '../request/RequestClient'
 import { refreshTokensForViya } from './refreshTokensForViya'
 import { refreshTokensForSasjs } from './refreshTokensForSasjs'
@@ -32,6 +33,18 @@ export type OnTokensRefreshed = (tokens: {
  * @param apiBasePath - the path the SASjs API is mounted at, default `/SASjsApi`.
  * Only used for `ServerType.Sasjs`.
  */
+const clientTokens = new WeakMap<
+  object,
+  {
+    token: string
+    expiresAt: number
+    client: string
+    secret: string
+    baseUrl: string
+    pending?: Promise<string>
+  }
+>()
+
 export async function getTokens(
   requestClient: RequestClient,
   authConfig: AuthConfig,
@@ -47,6 +60,70 @@ export async function getTokens(
   let { access_token, refresh_token } = authConfig
   const { client, secret } = authConfig
 
+  if (
+    'grantType' in authConfig &&
+    authConfig.grantType === 'client_credentials'
+  ) {
+    if (serverType !== ServerType.SasViya)
+      throw new Error('Client credentials require SAS Viya')
+    if (!client || !secret)
+      throw new Error('Client credentials require a client and secret')
+    const baseUrl = requestClient.getBaseUrl()
+    let state = clientTokens.get(authConfig)
+    if (
+      !state ||
+      state.client !== client ||
+      state.secret !== secret ||
+      state.baseUrl !== baseUrl
+    ) {
+      state = { token: '', expiresAt: 0, client, secret, baseUrl }
+      clientTokens.set(authConfig, state)
+    }
+    if (!state.token || Date.now() >= state.expiresAt) {
+      if (!state.pending) {
+        const tokenState = state
+        const requestedAt = Date.now()
+        const authorization = Buffer.from(`${client}:${secret}`).toString(
+          'base64'
+        )
+        state.pending = requestClient
+          .post<{ access_token: string; expires_in?: number }>(
+            '/SASLogon/oauth/token',
+            'grant_type=client_credentials',
+            undefined,
+            'application/x-www-form-urlencoded',
+            {
+              Authorization: `Basic ${authorization}`,
+              'Content-Type': 'application/x-www-form-urlencoded'
+            }
+          )
+          .then(({ result }) => {
+            if (!result?.access_token)
+              throw new Error(
+                'Client credentials response did not contain an access token'
+              )
+            const expiresAt =
+              requestedAt + (Number(result.expires_in) || 0) * 1000
+            if (result.expires_in != null && Date.now() >= expiresAt)
+              throw new Error(
+                'Client credentials access token expired before receipt'
+              )
+            tokenState.token = result.access_token
+            tokenState.expiresAt = expiresAt
+            return tokenState.token
+          })
+          .finally(() => {
+            tokenState.pending = undefined
+          })
+      }
+      access_token = await state.pending
+    } else access_token = state.token
+    authConfig.access_token = access_token
+    return { ...authConfig, access_token }
+  }
+
+  const legacyAuth = authConfig as import('@sasjs/utils/types').AuthConfig
+  ;({ access_token, refresh_token } = legacyAuth)
   // Tokens are not always decodable JWTs - some servers issue opaque tokens.
   // jwt-decode throws InvalidTokenError for these; only in that case is the
   // token treated as still valid (the server is the authority on expiry and
@@ -103,9 +180,13 @@ export async function getTokens(
             requestClient,
             client || 'sas.cli',
             secret || '',
-            refresh_token
+            refresh_token!
           )
-        : await refreshTokensForSasjs(requestClient, refresh_token, apiBasePath)
+        : await refreshTokensForSasjs(
+            requestClient,
+            refresh_token!,
+            apiBasePath
+          )
     ;({ access_token, refresh_token } = tokens)
 
     // Viya refresh tokens are single-use/rotating. Callers throughout the
@@ -128,5 +209,10 @@ export async function getTokens(
     }
   }
 
-  return { access_token, refresh_token, client, secret }
+  return {
+    access_token: access_token!,
+    refresh_token: refresh_token!,
+    client,
+    secret
+  }
 }

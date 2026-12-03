@@ -20,12 +20,8 @@ import {
 } from './types/errors'
 import { SessionManager } from './SessionManager'
 import { ContextManager } from './ContextManager'
-import {
-  SasAuthResponse,
-  MacroVar,
-  AuthConfig,
-  ServerType
-} from '@sasjs/utils/types'
+import { AuthConfig } from './auth/AuthConfig'
+import { SasAuthResponse, MacroVar, ServerType } from '@sasjs/utils/types'
 import { isAuthorizeFormRequired } from './auth/isAuthorizeFormRequired'
 import { RequestClient } from './request/RequestClient'
 import { prefixMessage } from '@sasjs/utils/error'
@@ -39,6 +35,12 @@ import { FileResource } from './types/FileResource'
 import { getLogger } from './utils/host'
 import { NotFoundError } from './types/errors/NotFoundError'
 import { validateForcedServicePack } from './utils/validateForcedServicePack'
+
+class TokenProviderError extends Error {
+  constructor(error: unknown) {
+    super(error instanceof Error ? error.message : String(error))
+  }
+}
 
 interface JobExecutionResult {
   result?: { result: object }
@@ -126,6 +128,8 @@ export class SASViyaApiClient {
   )
   private folderMap = new Map<string, Job[]>()
   private folderMapGeneration = 0
+  private hasTokenProvider = false
+  private providerBase?: RequestClient
 
   public invalidateFolderCache() {
     this.folderMapGeneration++
@@ -134,6 +138,51 @@ export class SASViyaApiClient {
   private fileExtensionMap = new Map<string, IViyaTypesExtensionInfo>()
   private boolExtensionMap = false // required in case the map has zero entries
   // after an attempt to populate it.
+
+  /** Return a Viya client that resolves the bearer before every request. */
+  public withAccessTokenProvider(provider: () => Promise<string> | string) {
+    const positions: Record<string, number> = {
+      get: 1,
+      delete: 1,
+      post: 2,
+      put: 2,
+      patch: 2,
+      uploadFile: 2
+    }
+    const base = this.providerBase || this.requestClient
+    const requestClient = new Proxy(base, {
+      get(target, property) {
+        const value = Reflect.get(target, property, target)
+        if (typeof value !== 'function') return value
+        if (
+          typeof property === 'string' &&
+          Object.prototype.hasOwnProperty.call(positions, property)
+        ) {
+          return async (...args: any[]) => {
+            if (property === 'post' && args[0] === '/SASLogon/oauth/token')
+              return value.apply(target, args)
+            try {
+              args[positions[property]] = await provider()
+            } catch (error) {
+              throw new TokenProviderError(error)
+            }
+            return value.apply(target, args)
+          }
+        }
+        return value.bind(target)
+      }
+    })
+    const client = new SASViyaApiClient(
+      this.serverUrl,
+      this.rootFolderName,
+      this.contextName,
+      requestClient
+    )
+    client.hasTokenProvider = true
+    client.providerBase = base
+    client.debug = this.debug
+    return client
+  }
 
   /**
    * A helper method used to call appendRequest method of RequestClient
@@ -367,6 +416,30 @@ export class SASViyaApiClient {
     variables?: MacroVar,
     onTokensRefreshed?: OnTokensRefreshed
   ): Promise<any> {
+    if (
+      authConfig &&
+      'grantType' in authConfig &&
+      authConfig.grantType === 'client_credentials' &&
+      !this.hasTokenProvider
+    ) {
+      return this.withAccessTokenProvider(
+        async () =>
+          (await getTokens(this.requestClient, authConfig)).access_token!
+      ).executeScript(
+        jobPath,
+        linesOfCode,
+        contextName,
+        authConfig,
+        data,
+        debug,
+        expectWebout,
+        waitForResult,
+        pollOptions,
+        printPid,
+        variables,
+        onTokensRefreshed
+      )
+    }
     return executeOnComputeApi(
       this.requestClient,
       this.sessionManager,
@@ -1201,7 +1274,30 @@ export class SASViyaApiClient {
     printPid = false,
     variables?: MacroVar,
     onTokensRefreshed?: OnTokensRefreshed
-  ) {
+  ): Promise<any> {
+    if (
+      authConfig &&
+      'grantType' in authConfig &&
+      authConfig.grantType === 'client_credentials' &&
+      !this.hasTokenProvider
+    ) {
+      return this.withAccessTokenProvider(
+        async () =>
+          (await getTokens(this.requestClient, authConfig)).access_token!
+      ).executeComputeJob(
+        sasJob,
+        contextName,
+        debug,
+        data,
+        authConfig,
+        waitForResult,
+        expectWebout,
+        pollOptions,
+        printPid,
+        variables,
+        onTokensRefreshed
+      )
+    }
     let access_token = (authConfig || {}).access_token
     if (authConfig) {
       ;({ access_token } = await getTokens(
@@ -1306,6 +1402,24 @@ export class SASViyaApiClient {
     authConfig?: AuthConfig,
     onTokensRefreshed?: OnTokensRefreshed
   ): Promise<JobExecutionResult> {
+    if (
+      authConfig &&
+      'grantType' in authConfig &&
+      authConfig.grantType === 'client_credentials' &&
+      !this.hasTokenProvider
+    ) {
+      return this.withAccessTokenProvider(
+        async () =>
+          (await getTokens(this.requestClient, authConfig)).access_token!
+      ).executeJob(
+        sasJob,
+        contextName,
+        debug,
+        data,
+        authConfig,
+        onTokensRefreshed
+      )
+    }
     let access_token = (authConfig || {}).access_token
 
     if (authConfig) {
@@ -1542,7 +1656,11 @@ export class SASViyaApiClient {
     const { result: folder } = await this.requestClient
       .get<Folder>(`${this.serverUrl}${url}`, accessToken)
       .catch((err) => {
-        if (err instanceof CertificateError) throw err
+        if (
+          err instanceof CertificateError ||
+          err instanceof TokenProviderError
+        )
+          throw err
         return { result: null }
       })
 
@@ -1589,7 +1707,11 @@ export class SASViyaApiClient {
     const { result: folder } = await this.requestClient
       .get<Folder>(`${this.serverUrl}${url}`, accessToken)
       .catch((err) => {
-        if (err instanceof CertificateError) throw err
+        if (
+          err instanceof CertificateError ||
+          err instanceof TokenProviderError
+        )
+          throw err
         return { result: null }
       })
 

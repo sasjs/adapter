@@ -1,4 +1,5 @@
-import { AuthConfig, ServerType } from '@sasjs/utils/types'
+import { AuthConfig } from '../auth/AuthConfig'
+import { ServerType } from '@sasjs/utils/types'
 import { ExtraResponseAttributes } from '@sasjs/utils/types'
 import { asyncForEach, isRelativePath } from '../utils'
 
