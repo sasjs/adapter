@@ -9,12 +9,18 @@ describe('Viya per-request token provider', () => {
   let server: Server
   let base: string
   let seen: string[]
+  let calls: string[]
   beforeEach(async () => {
     seen = []
+    calls = []
     server = createServer((req, res) => {
       seen.push(req.headers.authorization || '')
-      res.setHeader('Content-Type', 'application/json')
-      res.end(JSON.stringify({ items: [] }))
+      calls.push(`${req.method} ${req.headers.authorization || ''}`)
+      req.resume()
+      req.on('end', () => {
+        res.setHeader('Content-Type', 'application/json')
+        res.end(JSON.stringify({ items: [] }))
+      })
     })
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
     base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
@@ -34,6 +40,29 @@ describe('Viya per-request token provider', () => {
     await authed.getComputeContexts('stale')
     await api.getComputeContexts('original')
     expect(seen).toEqual(['Bearer token1', 'Bearer token2', 'Bearer original'])
+  })
+  // The provider token is placed by argument position, which the compiler
+  // cannot check. A RequestClient signature that moves the bearer fails here.
+  it('sends the provider token from every wrapped request method', async () => {
+    const api = new SASViyaApiClient(base, '', '', new RequestClient(base))
+    let counter = 0
+    const client = (
+      api.withAccessTokenProvider(() => `token${++counter}`) as any
+    ).requestClient as RequestClient
+    await client.get('/probe', 'stale')
+    await client.delete('/probe', 'stale')
+    await client.post('/probe', { a: 1 }, 'stale')
+    await client.put('/probe', { a: 1 }, 'stale')
+    await client.patch('/probe', { a: 1 }, 'stale')
+    await client.uploadFile('/probe', 'content', 'stale')
+    expect(calls).toEqual([
+      'GET Bearer token1',
+      'DELETE Bearer token2',
+      'POST Bearer token3',
+      'PUT Bearer token4',
+      'PATCH Bearer token5',
+      'POST Bearer token6'
+    ])
   })
   it('rebinds to the new provider without consulting the original', async () => {
     const api = new SASViyaApiClient(base, '', '', new RequestClient(base))
