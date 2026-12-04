@@ -45,6 +45,16 @@ const clientTokens = new WeakMap<
  * Returns the auth configuration for a Viya client-credentials identity,
  * requesting an access token when there is none or the held one has expired.
  * This grant has no refresh token.
+ *
+ * The token is also written to `authConfig.access_token`, as the user-token
+ * path below does: code further down an execution chain (the job poll, for
+ * one) reads the token from the shared `authConfig`, not from this return
+ * value.
+ *
+ * A token's lifetime is counted from the moment the request was sent, so the
+ * held token is dropped no later than the server's own expiry. No further
+ * margin is subtracted. A response that states no `expires_in` is never held:
+ * the next call requests a new token.
  * @param requestClient - the pre-configured HTTP request client
  * @param authConfig - the client ID and secret, with `grantType` set to
  * `client_credentials`
