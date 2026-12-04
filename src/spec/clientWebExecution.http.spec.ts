@@ -10,19 +10,28 @@ import { WebJobExecutor } from '../job-execution/WebJobExecutor'
 describe('Viya web client credentials', () => {
   let server: Server
   let base: string
-  let requests: { url: string; authorization?: string }[]
+  let requests: { url: string; authorization?: string; latest: string }[]
   let clock = 100000
   let minted = 0
   let debugIframe = false
+  const tokenUrl = '/SASLogon/oauth/token'
+  const latestBearer = () => `Bearer app-token${minted}`
+  // Each request that is not a token request, with the bearer it carried and
+  // the bearer the server had most recently issued when it arrived.
+  const served = () => requests.filter((request) => request.url !== tokenUrl)
   beforeEach(async () => {
     debugIframe = false
     requests = []
     clock = 100000
     minted = 0
     server = createServer((req, res) => {
-      requests.push({ url: req.url!, authorization: req.headers.authorization })
+      requests.push({
+        url: req.url!,
+        authorization: req.headers.authorization,
+        latest: latestBearer()
+      })
       res.setHeader('Content-Type', 'application/json')
-      if (req.url === '/SASLogon/oauth/token')
+      if (req.url === tokenUrl)
         res.end(
           JSON.stringify({
             access_token: `app-token${++minted}`,
@@ -52,7 +61,7 @@ describe('Viya web client credentials', () => {
           '<iframe style="width: 99%; height: 500px" src="/webout"></iframe>'
         )
       } else if (debugIframe && req.url === '/webout') {
-        if (req.headers.authorization !== 'Bearer app-token4') {
+        if (req.headers.authorization !== latestBearer()) {
           res.statusCode = 401
           return res.end('{}')
         }
@@ -89,9 +98,12 @@ describe('Viya web client credentials', () => {
           { grantType: 'client_credentials', client: 'app', secret: 'secret' }
         )
       ).resolves.toEqual({ ok: true })
-      expect(requests.find((r) => r.url === '/webout')?.authorization).toBe(
-        'Bearer app-token4'
-      )
+      const webout = served().find((r) => r.url === '/webout')!
+      const job = served().find((r) => r.url.startsWith('/SASJobExecution'))!
+      // The webout fetch carries the token issued for it, not the one the job
+      // request used (which has expired by then).
+      expect(webout.authorization).toBe(webout.latest)
+      expect(webout.authorization).not.toBe(job.authorization)
     } finally {
       now.mockRestore()
     }
@@ -120,11 +132,15 @@ describe('Viya web client credentials', () => {
         } as any
       )
       expect(result).toEqual({ ok: true })
-      expect(
-        requests
-          .filter((request) => request.url !== '/SASLogon/oauth/token')
-          .map((request) => request.authorization)
-      ).toEqual(['Bearer app-token1', 'Bearer app-token2', 'Bearer app-token3'])
+      const urls = served().map((request) => request.url)
+      expect(urls.some((url) => url.startsWith('/folders/'))).toBe(true)
+      expect(urls.some((url) => url.startsWith('/SASJobExecution'))).toBe(true)
+      // Every request carries the token issued for it, and no two share one.
+      for (const request of served())
+        expect(request.authorization).toBe(request.latest)
+      expect(new Set(served().map((r) => r.authorization)).size).toBe(
+        served().length
+      )
     } finally {
       now.mockRestore()
     }
