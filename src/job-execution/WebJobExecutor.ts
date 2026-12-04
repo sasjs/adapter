@@ -199,15 +199,12 @@ export class WebJobExecutor extends BaseJobExecutor {
           }`
         : 'multipart/form-data'
 
-    if (clientCredentials && authConfig)
-      await getTokens(this.requestClient, authConfig)
+    const accessToken =
+      clientCredentials && authConfig
+        ? (await getTokens(this.requestClient, authConfig)).access_token
+        : authConfig?.access_token
     const requestPromise = new Promise((resolve, reject) => {
-      this.requestClient!.post(
-        apiUrl,
-        formData,
-        authConfig?.access_token,
-        contentType
-      )
+      this.requestClient!.post(apiUrl, formData, accessToken, contentType)
         .then(async (res: any) => {
           this.requestClient!.appendRequest(res, sasJob, config.debug)
 
