@@ -74,6 +74,12 @@ parmcards4;
 </code><button type="button">Copy</button></pre>
 
 <p>More examples of using authentication, and more, can be found in the <a href="https://github.com/search?q=topic%3Asasjs-app+org%3Asasjs+fork%3Atrue">SASjs Seed Apps</a> on github.</p>
+<h3 id="viya-client-credentials" class="tsd-anchor-link">Viya client credentials<a href="#viya-client-credentials" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="assets/icons.svg#icon-anchor"></use></svg></a></h3>
+<p>For noninteractive Viya execution, supply an application identity as <code>authConfig</code>:</p>
+<pre><code class="typescript"><span class="hl-0">const</span><span class="hl-1"> </span><span class="hl-6">auth</span><span class="hl-1"> = { </span><span class="hl-2">grantType:</span><span class="hl-1"> </span><span class="hl-4">&#39;client_credentials&#39;</span><span class="hl-1"> </span><span class="hl-5">as</span><span class="hl-1"> </span><span class="hl-0">const</span><span class="hl-1">, </span><span class="hl-2">client:</span><span class="hl-1"> </span><span class="hl-4">&#39;client-id&#39;</span><span class="hl-1">, </span><span class="hl-2">secret:</span><span class="hl-1"> </span><span class="hl-4">&#39;client-secret&#39;</span><span class="hl-1"> }</span><br/><span class="hl-5">await</span><span class="hl-1"> </span><span class="hl-2">sasJs</span><span class="hl-1">.</span><span class="hl-3">executeScript</span><span class="hl-1">({ </span><span class="hl-2">linesOfCode:</span><span class="hl-1"> [</span><span class="hl-4">&#39;%put hello;&#39;</span><span class="hl-1">], </span><span class="hl-2">authConfig:</span><span class="hl-1"> </span><span class="hl-2">auth</span><span class="hl-1"> })</span>
+</code><button type="button">Copy</button></pre>
+
+<p>The adapter requests an access token from SASLogon and reacquires it on expiry; this grant does not use a refresh token. The grant needs the client secret, so use it only where that secret stays private, such as a CLI or a server process, and not in an app delivered to a browser. The Viya client must have the permissions required by the requested operations. <code>SASViyaApiClient.withAccessTokenProvider(provider)</code> returns an independent client resolving a token per HTTP operation. <code>deployServicePack</code> also accepts such a provider in place of its access-token argument.</p>
 <h3 id="sas-9-credentials-deprecated" class="tsd-anchor-link">SAS 9 credentials (deprecated)<a href="#sas-9-credentials-deprecated" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="assets/icons.svg#icon-anchor"></use></svg></a></h3>
 <p>Earlier versions logged into SAS 9 by passing a username and password, which were appended to the <code>_program</code> URL as <code>_username</code> and <code>_password</code>. This is deprecated.</p>
 <p>It puts the credentials in a query string - where they are recorded by server logs, proxies, and anything else that logs request URLs - and SAS 9 only accepts them when the platform is configured to allow URL credentials, so it never worked without a server-side change. There is no drop-in replacement for the mechanism itself, and it will be removed in a future major version.</p>
@@ -346,6 +352,7 @@ run;
 <li><a href="#js-request-response"><span>JS <wbr/>Request / <wbr/>Response</span></a></li>
 <li><a href="#instantiation"><span>Instantiation</span></a></li>
 <li><a href="#sas-logon"><span>SAS <wbr/>Logon</span></a></li>
+<li><a href="#viya-client-credentials"><span>Viya client credentials</span></a></li>
 <li><a href="#sas-9-credentials-deprecated"><span>SAS 9 credentials (deprecated)</span></a></li>
 <li><a href="#request-response"><span>Request / <wbr/>Response</span></a></li>
 <li><a href="#verbose-mode"><span>Verbose <wbr/>Mode</span></a></li>
