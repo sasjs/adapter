@@ -101,6 +101,50 @@ describe('Viya client credentials', () => {
     expect(requests).toHaveLength(1)
   })
 
+  it('reports a refused token request without its credentials', async () => {
+    rejectToken = true
+    const auth = {
+      grantType: 'client_credentials',
+      client: 'app',
+      secret: 'top-secret-value'
+    } as const
+    const error = await getTokens(client, auth).catch((e) => e)
+    const report = String(error?.message ?? error)
+    expect(report).toContain(
+      'Error while fetching access token from /SASLogon/oauth/token'
+    )
+    expect(report).toContain('"Authorization": "Basic <redacted>"')
+    expect(report).toContain('ClientSecret: <redacted>')
+    expect(report).not.toContain('top-secret-value')
+    expect(report).not.toContain(
+      Buffer.from('app:top-secret-value').toString('base64')
+    )
+  })
+
+  it('builds the Basic header where Buffer does not exist', async () => {
+    const post = jest
+      .fn()
+      .mockResolvedValue({ result: { access_token: 'token', expires_in: 60 } })
+    const browserLike = {
+      getBaseUrl: () => 'http://viya.example',
+      post
+    } as unknown as RequestClient
+    const nodeBuffer = global.Buffer
+    ;(global as any).Buffer = undefined
+    try {
+      await getTokens(browserLike, {
+        grantType: 'client_credentials',
+        client: 'app',
+        secret: 'secret'
+      })
+    } finally {
+      global.Buffer = nodeBuffer
+    }
+    expect(post.mock.calls[0][4].Authorization).toBe(
+      `Basic ${btoa('app:secret')}`
+    )
+  })
+
   it('reacquires a token when the same auth configuration changes client identity', async () => {
     const mutable = {
       grantType: 'client_credentials' as const,

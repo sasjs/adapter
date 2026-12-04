@@ -118,7 +118,7 @@ const auth = { grantType: 'client_credentials' as const, client: 'client-id', se
 await sasJs.executeScript({ linesOfCode: ['%put hello;'], authConfig: auth })
 ```
 
-The adapter requests an access token from SASLogon and reacquires it on expiry; this grant does not use a refresh token. The Viya client must have the permissions required by the requested operations. `SASViyaApiClient.withAccessTokenProvider(provider)` returns an independent client resolving a token per HTTP operation. `deployServicePack` also accepts such a provider in place of its access-token argument.
+The adapter requests an access token from SASLogon and reacquires it on expiry; this grant does not use a refresh token. It is meant for Node callers: the grant needs the client secret, which must not be shipped to a browser. The Viya client must have the permissions required by the requested operations. `SASViyaApiClient.withAccessTokenProvider(provider)` returns an independent client resolving a token per HTTP operation. `deployServicePack` also accepts such a provider in place of its access-token argument.
 
 ### SAS 9 credentials (deprecated)
 
