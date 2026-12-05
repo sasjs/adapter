@@ -5,6 +5,24 @@ test('webpack typechecks the production build, not test-only imports', () => {
     rule.test.test('index.ts')
   )
   expect(tsRule.use.options.configFile).toBe('tsconfig.build.json')
+  const path = require('path')
+  const ts = require('typescript')
+  const configPath = path.resolve(__dirname, tsRule.use.options.configFile)
+  const config = ts.readConfigFile(configPath, ts.sys.readFile)
+  expect(config.error).toBeUndefined()
+  const parsed = ts.parseJsonConfigFileContent(config.config, ts.sys, __dirname)
+  expect(parsed.errors).toEqual([])
+  const files = parsed.fileNames.map((file) =>
+    path.relative(__dirname, file).replace(/\\/g, '/')
+  )
+  expect(files).toContain('src/index.ts')
+  expect(files).not.toContain('src/SASViyaApiClient.spec.ts')
+  expect(files).not.toContain('src/test/FileUploadAssertion.spec.ts')
+  expect(
+    files.filter(
+      (file) => file.endsWith('.spec.ts') || file.startsWith('src/test/')
+    )
+  ).toEqual([])
 })
 
 test('the bundle plugin replaces the dynamic global helper in JavaScript only', () => {
