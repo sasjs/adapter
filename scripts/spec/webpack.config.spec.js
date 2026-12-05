@@ -1,19 +1,24 @@
-const configs = require('./webpack.config')
+const path = require('path')
+const projectRoot = path.resolve(__dirname, '../..')
+const configs = require('../../webpack.config')
 
 test('webpack typechecks the production build, not test-only imports', () => {
   const tsRule = configs[0].module.rules.find((rule) =>
     rule.test.test('index.ts')
   )
   expect(tsRule.use.options.configFile).toBe('tsconfig.build.json')
-  const path = require('path')
   const ts = require('typescript')
-  const configPath = path.resolve(__dirname, tsRule.use.options.configFile)
+  const configPath = path.resolve(projectRoot, tsRule.use.options.configFile)
   const config = ts.readConfigFile(configPath, ts.sys.readFile)
   expect(config.error).toBeUndefined()
-  const parsed = ts.parseJsonConfigFileContent(config.config, ts.sys, __dirname)
+  const parsed = ts.parseJsonConfigFileContent(
+    config.config,
+    ts.sys,
+    projectRoot
+  )
   expect(parsed.errors).toEqual([])
   const files = parsed.fileNames.map((file) =>
-    path.relative(__dirname, file).replace(/\\/g, '/')
+    path.relative(projectRoot, file).replace(/\\/g, '/')
   )
   expect(files).toContain('src/index.ts')
   expect(files).not.toContain('src/SASViyaApiClient.spec.ts')
