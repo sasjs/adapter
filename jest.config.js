@@ -99,8 +99,7 @@ module.exports = {
   // An enum that specifies notification mode. Requires { notify: true }
   // notifyMode: "failure-change",
 
-  // A preset that is used as a base for Jest's configuration
-  preset: 'ts-jest/presets/js-with-ts',
+  // Do not transform JavaScript; all TypeScript uses the same ts-jest config.
 
   // Run tests from one or more projects
   // projects: undefined,
