@@ -104,7 +104,12 @@ const browserConfig = {
     rules: [
       {
         test: /\.ts?$/,
-        use: 'ts-loader',
+        // Match tsc's production inputs; test imports can reference the app,
+        // whose own dependencies are not installed when the adapter is built.
+        use: {
+          loader: 'ts-loader',
+          options: { configFile: 'tsconfig.build.json' }
+        },
         exclude: /node_modules/
       }
     ]
