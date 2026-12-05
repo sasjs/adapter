@@ -113,7 +113,7 @@
     "is-core-module": "npm:@socketregistry/is-core-module@1.0.11",
     "is-unicode-supported": "npm:@socketregistry/is-unicode-supported@1.0.5",
     "isarray": "npm:@socketregistry/isarray@1.0.8",
-    "minimatch": "11.0.8",
+    "minimatch": "11.0.10",
     "object-assign": "npm:@socketregistry/object-assign@1.0.5",
     "path-parse": "npm:@socketregistry/path-parse@1.0.8",
     "safe-buffer": "npm:@socketregistry/safe-buffer@1.0.9",
