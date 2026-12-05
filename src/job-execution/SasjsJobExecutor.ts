@@ -94,8 +94,14 @@ export class SasjsJobExecutor extends BaseJobExecutor {
 
           const { result } = res
 
-          if (result && typeof result === 'string' && result.trim())
-            res.result = getValidJson(result)
+          if (result && typeof result === 'string' && result.trim()) {
+            try {
+              res.result = getValidJson(result)
+            } catch (error) {
+              this.requestClient!.appendRequest(res, sasJob, config.debug)
+              throw error
+            }
+          }
 
           this.requestClient!.appendRequest(res, sasJob, config.debug)
 
