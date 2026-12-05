@@ -2,17 +2,18 @@ const { mkdtempSync, writeFileSync, rmSync, symlinkSync } = require('fs')
 const { tmpdir } = require('os')
 const path = require('path')
 const { spawnSync } = require('child_process')
+const projectRoot = path.resolve(__dirname, '../..')
 
 // Run an isolated Jest process so its first transformer is always the JS one.
 test('TypeScript aliases work when a JavaScript suite runs first', () => {
   const root = mkdtempSync(path.join(tmpdir(), 'adapter-jest-'))
   try {
     symlinkSync(
-      path.resolve(__dirname, 'node_modules'),
+      path.join(projectRoot, 'node_modules'),
       path.join(root, 'node_modules'),
       'junction'
     )
-    const config = require('./jest.config')
+    const config = require('../../jest.config')
     const fixtureConfig = {
       ...config,
       rootDir: root,
