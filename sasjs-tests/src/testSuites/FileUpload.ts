@@ -34,7 +34,11 @@ export const fileUploadTests = (adapter: SASjs): TestSuite => ({
         ) > -1 &&
         (response.macvars as any[]).findIndex(
           (el: any) =>
-            el.NAME === '_WEBIN_FILENAME' && el.VALUE === 'macvars_testfile'
+            el.NAME === '_WEBIN_FILENAME' &&
+            typeof el.VALUE === 'string' &&
+            // SASjs Server can return this static filename with macro-quote markers.
+            el.VALUE.replace(/^\x01([^\x01\x02]*)\x02$/, '$1') ===
+              'macvars_testfile'
         ) > -1
     }
   ]
