@@ -38,23 +38,16 @@ async function init() {
 
     // Initialize adapter
     const adapter = new SASjs(config.sasJsConfig)
-    appContext.setAdapter(adapter)
-    appContext.setConfig(config)
-
-    // Check session
+    // Publish the fully initialized context only after the session check. Partial
+    // context updates notify subscribers and would render a premature login form.
+    let isLoggedIn = false
     try {
       const sessionResponse = await adapter.checkSession()
-      if (sessionResponse && sessionResponse.isLoggedIn) {
-        appContext.setIsLoggedIn(true)
-        showTests(appContainer, adapter, config)
-        return
-      }
+      isLoggedIn = !!sessionResponse?.isLoggedIn
     } catch {
       console.log('No active session, showing login')
     }
-
-    // Show login
-    showLogin(appContainer)
+    appContext.setState({ adapter, config, isLoggedIn })
   } catch (error) {
     console.error('Failed to initialize app:', error)
     appContainer.innerHTML = `

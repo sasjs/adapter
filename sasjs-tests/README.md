@@ -202,9 +202,15 @@ sasjs deploy -t <target>
 
 The `sasjs-cypress-run.sh` script sends Matrix chat notifications on test failure:
 
+From the `sasjs-tests` directory:
+
 ```bash
-./sasjs-cypress-run.sh $MATRIX_ACCESS_TOKEN $PR_NUMBER
+./sasjs-cypress-run.sh "$MATRIX_ACCESS_TOKEN" "$PR_NUMBER"
 ```
+
+The script also works from the repository root as `./sasjs-tests/sasjs-cypress-run.sh`.
+To check its working-directory handling without running Cypress or sending Matrix
+notifications, run `bash sasjs-tests/test-cypress-run.sh` from the repository root.
 
 Notification format:
 
