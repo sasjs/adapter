@@ -1,15 +1,8 @@
-const sasjsTestsUrl = Cypress.env('sasjsTestsUrl')
-const username = Cypress.env('username')
-const password = Cypress.env('password')
-const testingFinishTimeout = Cypress.env('testingFinishTimeout')
-
 context('sasjs-tests', function () {
-  before(() => {
-    cy.visit(sasjsTestsUrl)
-  })
-
   beforeEach(() => {
-    cy.visit(sasjsTestsUrl)
+    cy.env(['sasjsTestsUrl']).then(({ sasjsTestsUrl }) => {
+      cy.visit(sasjsTestsUrl)
+    })
   })
 
   function waitForTestsToFinish(timeout: number) {
@@ -69,16 +62,20 @@ context('sasjs-tests', function () {
 
     cy.get('body').then(($body) => {
       if ($body.find('login-form').length > 0) {
-        cy.get('login-form')
-          .shadow()
-          .find('#username')
-          .should('be.visible')
-          .type(username)
-        cy.get('login-form')
-          .shadow()
-          .find('#password')
-          .should('be.visible')
-          .type(password)
+        cy.env(['username', 'password']).then(({ username, password }) => {
+          expect(Boolean(username && password), 'login credentials configured')
+            .to.be.true
+          cy.get('login-form')
+            .shadow()
+            .find('#username')
+            .should('be.visible')
+            .type(username, { log: false })
+          cy.get('login-form')
+            .shadow()
+            .find('#password')
+            .should('be.visible')
+            .type(password, { log: false })
+        })
         cy.get('login-form')
           .shadow()
           .find('#submit-btn')
@@ -94,7 +91,9 @@ context('sasjs-tests', function () {
 
     cy.get('tests-view').shadow().find('#run-btn').should('be.visible').click()
 
-    waitForTestsToFinish(testingFinishTimeout)
+    cy.env(['testingFinishTimeout']).then(({ testingFinishTimeout }) => {
+      waitForTestsToFinish(testingFinishTimeout)
+    })
 
     assertNoFailedTests()
   })
@@ -110,7 +109,9 @@ context('sasjs-tests', function () {
 
     cy.get('tests-view').shadow().find('#run-btn').should('be.visible').click()
 
-    waitForTestsToFinish(testingFinishTimeout)
+    cy.env(['testingFinishTimeout']).then(({ testingFinishTimeout }) => {
+      waitForTestsToFinish(testingFinishTimeout)
+    })
 
     assertNoFailedTests()
   })

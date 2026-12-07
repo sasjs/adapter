@@ -1,6 +1,9 @@
 #!/bin/bash
 
-if npm run cy:run -- --spec "cypress/integration/sasjs.tests.ts" ; then
+repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P) || exit 1
+cd -- "$repo_root" || exit 1
+
+if npm run cy:run -- --spec "cypress/integration/sasjs.tests.ts,cypress/integration/session-initialization.tests.ts" ; then
     echo "Cypress sasjs testing passed!"
 else
     echo '{"msgtype":"m.text", "body":"Automated sasjs-tests failed on the @sasjs/adapter PR: '$2'"}'

@@ -16,6 +16,24 @@ const multiFileData: any = {
 const taskConfig: any = { useComputeApi: null, runAsTask: true }
 const noTaskConfig: any = { useComputeApi: null, runAsTask: false }
 
+const hasExpectedWebout = (result: any, tables: Record<string, string>) => {
+  const response = result?.res
+  if (
+    result?.ok !== true ||
+    !response ||
+    typeof response !== 'object' ||
+    Array.isArray(response) ||
+    response.error ||
+    !String(response._PROGRAM || '').endsWith('/services/common/sendArr') ||
+    String(response.SYSCC) !== '0'
+  )
+    return false
+
+  return Object.entries(tables).every(
+    ([name, value]) => response[name]?.[0]?.[0] === value
+  )
+}
+
 export const executionTasksTests = (adapter: SASjs): TestSuite => ({
   name: 'runAsTask behaviour',
   tests: [
@@ -27,7 +45,7 @@ export const executionTasksTests = (adapter: SASjs): TestSuite => ({
           .request('services/common/sendArr', null, noTaskConfig)
           .then((res: any) => ({ ok: true, res }))
           .catch((e: any) => ({ ok: false, error: e })),
-      assertion: (res: any) => res?.ok === true
+      assertion: (res: any) => hasExpectedWebout(res, {})
     },
     {
       title: 'no inputs (runAsTask=true)',
@@ -37,7 +55,7 @@ export const executionTasksTests = (adapter: SASjs): TestSuite => ({
           .request('services/common/sendArr', null, taskConfig)
           .then((res: any) => ({ ok: true, res }))
           .catch((e: any) => ({ ok: false, error: e })),
-      assertion: (res: any) => res?.ok === true
+      assertion: (res: any) => hasExpectedWebout(res, {})
     },
     {
       title: 'one input table (runAsTask=false)',
@@ -47,7 +65,8 @@ export const executionTasksTests = (adapter: SASjs): TestSuite => ({
           .request('services/common/sendArr', tableData, noTaskConfig)
           .then((res: any) => ({ ok: true, res }))
           .catch((e: any) => ({ ok: false, error: e })),
-      assertion: (res: any) => res?.ok === true
+      assertion: (res: any) =>
+        hasExpectedWebout(res, { table1: 'first col value' })
     },
     {
       title: 'one input table (runAsTask=true)',
@@ -57,7 +76,8 @@ export const executionTasksTests = (adapter: SASjs): TestSuite => ({
           .request('services/common/sendArr', tableData, taskConfig)
           .then((res: any) => ({ ok: true, res }))
           .catch((e: any) => ({ ok: false, error: e })),
-      assertion: (res: any) => res?.ok === true
+      assertion: (res: any) =>
+        hasExpectedWebout(res, { table1: 'first col value' })
     },
     {
       title: 'multiple input tables (runAsTask=false)',
@@ -67,7 +87,11 @@ export const executionTasksTests = (adapter: SASjs): TestSuite => ({
           .request('services/common/sendArr', multiTableData, noTaskConfig)
           .then((res: any) => ({ ok: true, res }))
           .catch((e: any) => ({ ok: false, error: e })),
-      assertion: (res: any) => res?.ok === true
+      assertion: (res: any) =>
+        hasExpectedWebout(res, {
+          table1: 'first col value',
+          table2: 'second table value'
+        })
     },
     {
       title: 'multiple input tables (runAsTask=true)',
@@ -77,7 +101,11 @@ export const executionTasksTests = (adapter: SASjs): TestSuite => ({
           .request('services/common/sendArr', multiTableData, taskConfig)
           .then((res: any) => ({ ok: true, res }))
           .catch((e: any) => ({ ok: false, error: e })),
-      assertion: (res: any) => res?.ok === true
+      assertion: (res: any) =>
+        hasExpectedWebout(res, {
+          table1: 'first col value',
+          table2: 'second table value'
+        })
     },
     {
       title: 'semicolon payload, single table, blob path (runAsTask=false)',
@@ -87,7 +115,8 @@ export const executionTasksTests = (adapter: SASjs): TestSuite => ({
           .request('services/common/sendArr', fileData, noTaskConfig)
           .then((res: any) => ({ ok: true, res }))
           .catch((e: any) => ({ ok: false, error: e })),
-      assertion: (res: any) => res?.ok === true
+      assertion: (res: any) =>
+        hasExpectedWebout(res, { table1: 'value with ; semicolon' })
     },
     {
       title: 'semicolon payload, single table, blob path (runAsTask=true)',
@@ -98,7 +127,8 @@ export const executionTasksTests = (adapter: SASjs): TestSuite => ({
           .request('services/common/sendArr', fileData, taskConfig)
           .then((res: any) => ({ ok: true, res }))
           .catch((e: any) => ({ ok: false, error: e })),
-      assertion: (res: any) => res?.ok === true
+      assertion: (res: any) =>
+        hasExpectedWebout(res, { table1: 'value with ; semicolon' })
     },
     {
       title: 'semicolon payload, multi-table, blob path (runAsTask=false)',
@@ -109,7 +139,11 @@ export const executionTasksTests = (adapter: SASjs): TestSuite => ({
           .request('services/common/sendArr', multiFileData, noTaskConfig)
           .then((res: any) => ({ ok: true, res }))
           .catch((e: any) => ({ ok: false, error: e })),
-      assertion: (res: any) => res?.ok === true
+      assertion: (res: any) =>
+        hasExpectedWebout(res, {
+          table1: 'value with ; semicolon',
+          table2: 'another; value'
+        })
     },
     {
       title: 'semicolon payload, multi-table, blob path (runAsTask=true)',
@@ -120,7 +154,11 @@ export const executionTasksTests = (adapter: SASjs): TestSuite => ({
           .request('services/common/sendArr', multiFileData, taskConfig)
           .then((res: any) => ({ ok: true, res }))
           .catch((e: any) => ({ ok: false, error: e })),
-      assertion: (res: any) => res?.ok === true
+      assertion: (res: any) =>
+        hasExpectedWebout(res, {
+          table1: 'value with ; semicolon',
+          table2: 'another; value'
+        })
     }
   ]
 })
