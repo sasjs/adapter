@@ -8,8 +8,8 @@
 #
 # Usage: build-deployables.sh <appLoc> <outputDir>
 #   appLoc    e.g. /Public/app/adapter-tests/pr-919
-#             A streamed app only works from the appLoc it was built against,
-#             so each run gets its own.
+#             A streamed app only works from the appLoc it was built against;
+#             the workflow uses a separate path per PR, not per run.
 #   outputDir where the artefacts are written.
 #
 # Outputs:
@@ -89,13 +89,28 @@ echo "   dist: $(find dist -type f | wc -l) files"
 
 echo
 echo "== 4. sasjs build + web for both targets (both offline) =="
+# `web` writes into one shared services/webv directory. Finalize each pack
+# immediately, before the next target replaces those files. Stamp the existing
+# runtime config per target: the CLI only stamps <sasjs> tags, not config.json.
 for target in 4gl viya; do
   echo "   --- $target ---"
+  python3 - "$target" <<'PY'
+import json, sys
+with open('sasjs/sasjsconfig.json') as f:
+    targets = json.load(f)['targets']
+target = next(t for t in targets if t['name'] == sys.argv[1])
+with open('dist/config.json') as f:
+    config = json.load(f)
+config['sasJsConfig']['appLoc'] = target['appLoc']
+config['sasJsConfig']['serverType'] = target['serverType']
+with open('dist/config.json', 'w') as f:
+    json.dump(config, f, indent=2)
+    f.write('\n')
+PY
   npx sasjs build -t "$target"
   npx sasjs web   -t "$target"
+  npx sasjs build -t "$target"
 done
-# Re-run build so the deploy programmes reference the web services just written.
-for target in 4gl viya; do npx sasjs build -t "$target" >/dev/null 2>&1; done
 echo "   sasjsbuild:"
 find sasjsbuild -maxdepth 3 -type f | sed 's/^/     /' | head -14
 
@@ -112,7 +127,10 @@ echo
 echo "== 6. the deployable package =="
 STAGE="$(mktemp -d)"
 cp -r sasjsbuild "$STAGE/sasjsbuild"
-cp sasjs/sasjsconfig.json "$STAGE/sasjsconfig.json"
+mkdir -p "$STAGE/sasjs"
+cp sasjs/sasjsconfig.json "$STAGE/sasjs/sasjsconfig.json"
+# Validate the target-specific packed files, not the shared last-built directory.
+node "$REPO_ROOT/scripts/deployable-check.mjs" "$STAGE"
 cat > "$STAGE/README.md" <<README
 # adapter-tests, built against the adapter from this PR
 
@@ -126,15 +144,18 @@ frontend bundle. Deploying it tests that adapter.
     npx @sasjs/cli deploy -t 4gl     # SASjs Server
     npx @sasjs/cli deploy -t viya    # Viya
 
-Credentials are yours - the CLI prompts, or use \`.env.4gl\` / \`.env.viya\`.
-Nothing in this package authenticates on its own.
+Credentials are yours. Edit \`sasjs/sasjsconfig.json\` to set the target's
+\`serverUrl\` (the Viya target is blank), then configure credentials using the
+CLI. Do not change \`appLoc\`: it is embedded in the streaming assets. Nothing
+in this package authenticates on its own. Review the CLI's force/redeploy
+behaviour before deploying to an existing location.
 
 ## Then
 
 Open the streamed app and let its suite run. Every test is a check on how the
 adapter parses a SAS response - sendObj, sendArr, runAsTask and friends.
 
-The appLoc is per-run on purpose: a streamed app only works from the appLoc it
+The appLoc is per-PR on purpose: a streamed app only works from the appLoc it
 was built against, and separate paths keep two PRs from colliding.
 README
 (cd "$STAGE" && {
