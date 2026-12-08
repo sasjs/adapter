@@ -103,7 +103,7 @@ const body = `${marker}
 
 Built from **${headSha.slice(0, 10)}**. The adapter from this commit is baked into the frontend bundle, so deploying this tests *this* PR's adapter.
 
-**App location:** \`${appLoc}\` - per-run on purpose, so two PRs cannot collide and a redeploy never hits the "already exists" conflict.
+**App location:** \`${appLoc}\` - per-PR on purpose, so two PRs do not collide. Re-running this PR's build uses the same path and does not avoid redeploy conflicts.
 
 Built for that path, because a streamed app only works from the appLoc it was built against. If your account cannot write there, set the repository variable \`ADAPTER_TESTS_APPLOC\` (or pass \`apploc\` to a manual run of the *PR deployables* workflow) to a base path you own, and re-run it - the \`/pr-<number>\` suffix is added for you.
 
@@ -121,7 +121,7 @@ ${checksums.join('\n')}
 ### To run it
 
 1. Download the deployable package and unzip it.
-2. Deploy with **your own** credentials - the CLI prompts, or use \`.env.4gl\` / \`.env.viya\`:
+2. Set the target's \`serverUrl\` in \`sasjs/sasjsconfig.json\` (Viya is blank); configure **your own** credentials with the CLI. Do not change the built-in appLoc. Review the CLI's force/redeploy behaviour before deploying to an existing location:
 
        npx @sasjs/cli deploy -t 4gl     # SASjs Server
        npx @sasjs/cli deploy -t viya    # Viya

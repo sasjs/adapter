@@ -28,9 +28,10 @@ jobs:
     timeout-minutes: 30
 
     env:
-      # A streamed app only works from the appLoc it was built against, so each
-      # run gets its own path - that keeps two PRs from colliding and avoids the
-      # redeploy conflict on Viya. The base is configurable because the appLoc is
+      # A streamed app only works from the appLoc it was built against; PRs
+      # have separate paths, but repeated runs for one PR reuse the same path.
+      # Review redeploy/force behaviour before deploying to an existing path.
+      # The base is configurable because the appLoc is
       # baked into the artefact: whoever deploys it needs a path their own
       # account can write to, and /Public/... is not writable for a user-scoped
       # Viya account. Set the repository variable ADAPTER_TESTS_APPLOC, or pass
