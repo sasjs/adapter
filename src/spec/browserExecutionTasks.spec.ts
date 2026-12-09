@@ -1,82 +1,93 @@
 import { executionTasksTests } from '../../sasjs-tests/src/testSuites/executionTasks'
 
 describe('runAsTask browser assertions', () => {
-  const suite = executionTasksTests({} as any)
   const metadata = {
     _PROGRAM: '/Public/app/adapter-tests/services/common/sendArr',
     SYSCC: '0'
   }
-  const valid = [
-    {},
-    {},
-    { table1: [['first col value']] },
-    { table1: [['first col value']] },
-    { table1: [['first col value']], table2: [['second table value']] },
-    { table1: [['first col value']], table2: [['second table value']] },
-    { table1: [['value with ; semicolon']] },
-    { table1: [['value with ; semicolon']] },
-    { table1: [['value with ; semicolon']], table2: [['another; value']] },
-    { table1: [['value with ; semicolon']], table2: [['another; value']] }
-  ]
 
-  const inputData = [
-    null,
-    null,
-    { table1: [{ col1: 'first col value' }] },
-    { table1: [{ col1: 'first col value' }] },
-    {
-      table1: [{ col1: 'first col value' }],
-      table2: [{ col2: 'second table value' }]
+  // Keyed by the payload each suite title names, so the suite can be reordered
+  // or extended without disturbing the expectations already here.
+  const payloads: Record<
+    string,
+    { input: any; webout: Record<string, string[][]> }
+  > = {
+    'no inputs': { input: null, webout: {} },
+    'one input table': {
+      input: { table1: [{ col1: 'first col value' }] },
+      webout: { table1: [['first col value']] }
     },
-    {
-      table1: [{ col1: 'first col value' }],
-      table2: [{ col2: 'second table value' }]
+    'multiple input tables': {
+      input: {
+        table1: [{ col1: 'first col value' }],
+        table2: [{ col2: 'second table value' }]
+      },
+      webout: {
+        table1: [['first col value']],
+        table2: [['second table value']]
+      }
     },
-    { table1: [{ col1: 'value with ; semicolon' }] },
-    { table1: [{ col1: 'value with ; semicolon' }] },
-    {
-      table1: [{ col1: 'value with ; semicolon' }],
-      table2: [{ col2: 'another; value' }]
+    'semicolon payload, single table, blob path': {
+      input: { table1: [{ col1: 'value with ; semicolon' }] },
+      webout: { table1: [['value with ; semicolon']] }
     },
-    {
-      table1: [{ col1: 'value with ; semicolon' }],
-      table2: [{ col2: 'another; value' }]
+    'semicolon payload, multi-table, blob path': {
+      input: {
+        table1: [{ col1: 'value with ; semicolon' }],
+        table2: [{ col2: 'another; value' }]
+      },
+      webout: {
+        table1: [['value with ; semicolon']],
+        table2: [['another; value']]
+      }
     }
-  ]
+  }
 
-  it.each(suite.tests.map((test, index) => [test.title, index] as const))(
-    '%s sends the expected request and preserves success and failure',
-    async (_title, index) => {
-      const response = { ...metadata, ...valid[index] }
+  const findTest = (adapter: any, title: string) =>
+    executionTasksTests(adapter).tests.find((test) => test.title === title)!
+
+  // Every suite case must name a known payload and its runAsTask mode. A case
+  // this spec has no expectation for fails here rather than going unchecked.
+  const cases = executionTasksTests({} as any).tests.map(({ title }) => {
+    const [, payloadName, mode] =
+      title.match(/^(.*) \(runAsTask=(true|false)\)$/) || []
+    const payload = payloads[payloadName]
+    if (!payload) throw new Error(`No expected payload for case: ${title}`)
+
+    return { title, runAsTask: mode === 'true', ...payload }
+  })
+
+  it.each(cases)(
+    '$title sends the expected request and preserves success and failure',
+    async ({ title, runAsTask, input, webout }) => {
+      const response = { ...metadata, ...webout }
       const error = new Error('request failed')
       const request = jest
         .fn()
         .mockResolvedValueOnce(response)
         .mockRejectedValueOnce(error)
-      const test = executionTasksTests({ request } as any).tests[index]
+      const test = findTest({ request }, title)
 
       expect(await test.test({})).toEqual({ ok: true, res: response })
       expect(await test.test({})).toEqual({ ok: false, error })
       expect(request).toHaveBeenCalledTimes(2)
-      expect(request).toHaveBeenCalledWith(
-        'services/common/sendArr',
-        inputData[index],
-        {
-          useComputeApi: null,
-          runAsTask: index % 2 === 1
-        }
-      )
+      expect(request).toHaveBeenCalledWith('services/common/sendArr', input, {
+        useComputeApi: null,
+        runAsTask
+      })
     }
   )
 
-  it.each(suite.tests.map((test, index) => [test.title, index] as const))(
-    '%s accepts its expected webout and rejects HTTP errors or bad output',
-    (_title, index) => {
-      const assertion = suite.tests[index].assertion!
-      expect(
-        assertion({ ok: true, res: { ...metadata, ...valid[index] } })
-      ).toBe(true)
-      expect(assertion({ ok: true, res: metadata })).toBe(index < 2)
+  it.each(cases)(
+    '$title accepts its expected webout and rejects HTTP errors or bad output',
+    ({ title, webout }) => {
+      const assertion = findTest({}, title).assertion!
+      const expectsTables = Object.keys(webout).length > 0
+
+      expect(assertion({ ok: true, res: { ...metadata, ...webout } })).toBe(
+        true
+      )
+      expect(assertion({ ok: true, res: metadata })).toBe(!expectsTables)
       expect(assertion({ ok: true, res: { ...metadata, SYSCC: '8' } })).toBe(
         false
       )
@@ -90,7 +101,7 @@ describe('runAsTask browser assertions', () => {
         assertion({ ok: true, res: { error: { message: 'failed' } } })
       ).toBe(false)
       expect(assertion({ ok: false, error: 'failed' })).toBe(false)
-      if (index >= 2) expect(assertion({ ok: true, res: {} })).toBe(false)
+      if (expectsTables) expect(assertion({ ok: true, res: {} })).toBe(false)
     }
   )
 })
