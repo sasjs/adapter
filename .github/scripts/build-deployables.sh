@@ -36,6 +36,7 @@ OUT="$(cd "$OUT" && pwd)"
 cleanup() {
   git -C "$REPO_ROOT" checkout -- sasjs-tests/sasjs/sasjsconfig.json 2>/dev/null || true
   git -C "$REPO_ROOT" checkout -- sasjs-tests/package.json sasjs-tests/package-lock.json 2>/dev/null || true
+  if [[ -n "${TARGET_BUILDS:-}" ]]; then rm -rf "$TARGET_BUILDS"; fi
 }
 trap cleanup EXIT
 
@@ -92,6 +93,8 @@ echo "== 4. sasjs build + web for both targets (both offline) =="
 # `web` writes into one shared services/webv directory. Finalize each pack
 # immediately, before the next target replaces those files. Stamp the existing
 # runtime config per target: the CLI only stamps <sasjs> tags, not config.json.
+# Compile clears sasjsbuild, so preserve each completed target outside it.
+TARGET_BUILDS="$(mktemp -d)"
 for target in 4gl viya; do
   echo "   --- $target ---"
   python3 - "$target" <<'PY'
@@ -107,10 +110,13 @@ with open('dist/config.json', 'w') as f:
     json.dump(config, f, indent=2)
     f.write('\n')
 PY
+  npx sasjs compile -t "$target"
   npx sasjs build -t "$target"
   npx sasjs web   -t "$target"
   npx sasjs build -t "$target"
+  cp "sasjsbuild/$target".{sas,json,json.zip} "$TARGET_BUILDS/"
 done
+cp "$TARGET_BUILDS"/* sasjsbuild/
 echo "   sasjsbuild:"
 find sasjsbuild -maxdepth 3 -type f | sed 's/^/     /' | head -14
 
