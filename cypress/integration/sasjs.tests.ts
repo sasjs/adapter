@@ -116,3 +116,24 @@ context('sasjs-tests', function () {
     assertNoFailedTests()
   })
 })
+
+// Record every card's outcome. "2 tests passed" says nothing about the 53 cards
+// behind them, so a card that never ran, or ran and failed, would read as a
+// pass; sasjs-tests/local-viya/run.mjs fails the run on any non-passing card.
+// This lives in the spec, not in the shared support file: other specs drive the
+// app to states where no card is rendered, and a hook there would fail them.
+afterEach(function () {
+  cy.get('test-card').then((cards) => {
+    const mode = this.currentTest.title.includes('debug on')
+      ? 'debug'
+      : 'normal'
+    const data = Array.from(cards, (card) => ({
+      title: card.shadowRoot?.querySelector('.header h3')?.textContent?.trim(),
+      status: card.getAttribute('status'),
+      error:
+        card.shadowRoot?.querySelector('.error pre')?.textContent?.trim() ||
+        null
+    }))
+    cy.writeFile(`cypress/evidence/cards-${mode}.json`, data)
+  })
+})
