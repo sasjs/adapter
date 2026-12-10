@@ -316,7 +316,12 @@ jobs:
           node-version: ${{ matrix.node-version }}
 
       - name: Install dependencies
-        run: npm ci
+        # .npmrc sets ignore-scripts, so `npm ci` installs the Cypress package
+        # without its binary. It is fetched explicitly here: the suite cannot
+        # run without it, and the failure otherwise reads as a missing install.
+        run: |
+          npm ci
+          npx cypress install
 
       - name: Install the test app's dependencies
         run: npm ci --prefix sasjs-tests
@@ -338,7 +343,6 @@ jobs:
       - name: Run the browser suite against the emulated estate
         env:
           SASJS_SERVER_BIN: ${{ runner.temp }}/viya/node_modules/.bin/sasjs-server
-          CYPRESS_CACHE_FOLDER: ~/.cache/Cypress
         run: node sasjs-tests/local-viya/run.mjs
 
       - name: Show the card inventory
