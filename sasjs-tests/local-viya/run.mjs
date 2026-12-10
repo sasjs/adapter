@@ -29,7 +29,7 @@ import {
 import { createServer } from 'node:net'
 import { createServer as createHttpServer } from 'node:http'
 import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -76,13 +76,24 @@ const serve = (dir, port) =>
   new Promise((ok, fail) => {
     const server = createHttpServer((req, res) => {
       const url = new URL(req.url, 'http://localhost')
-      let file = join(dir, decodeURIComponent(url.pathname))
-      if (!file.startsWith(dir)) {
+      let pathname
+      try {
+        // A malformed escape throws; that must not end the runner.
+        pathname = decodeURIComponent(url.pathname)
+      } catch {
+        res.writeHead(400).end()
+        return
+      }
+      if (pathname === '' || pathname === '/') pathname = '/index.html'
+      // The URL parser normalises before this decode, so an encoded dot-segment
+      // arrives here as `..`; containment is decided on the resolved path, not
+      // on a string prefix (a sibling `dir-other` also starts with `dir`).
+      const file = join(dir, pathname)
+      const rel = relative(dir, file)
+      if (rel.startsWith('..') || isAbsolute(rel)) {
         res.writeHead(403).end()
         return
       }
-      if (url.pathname === '/' || url.pathname === '')
-        file = join(dir, 'index.html')
       try {
         const body = readFileSync(file)
         res.writeHead(200, {

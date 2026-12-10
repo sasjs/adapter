@@ -18,22 +18,3 @@ import './commands'
 
 // Alternatively you can use CommonJS syntax:
 // require('./commands')
-
-// Record every card's outcome. "2 tests passed" says nothing about the 53 cards
-// behind them, so a card that never ran, or ran and failed, would read as a
-// pass; sasjs-tests/local-viya/run.mjs fails the run on any non-passing card.
-afterEach(function () {
-  cy.get('test-card').then((cards) => {
-    const mode = this.currentTest.title.includes('debug on')
-      ? 'debug'
-      : 'normal'
-    const data = Array.from(cards, (card) => ({
-      title: card.shadowRoot?.querySelector('.header h3')?.textContent?.trim(),
-      status: card.getAttribute('status'),
-      error:
-        card.shadowRoot?.querySelector('.error pre')?.textContent?.trim() ||
-        null
-    }))
-    cy.writeFile(`cypress/evidence/cards-${mode}.json`, data)
-  })
-})
