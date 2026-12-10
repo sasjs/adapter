@@ -293,3 +293,54 @@ jobs:
         run: node scripts/audit-check.mjs
       - name: Test audit migration without installing dependencies
         run: node --test scripts/audit-migration.test.mjs
+
+  browser-tests-viya:
+    # The browser suite against an emulated Viya estate, so a pull request can
+    # exercise a Viya-targeted app with no estate, no credentials and no engine.
+    # The emulator is sasjs/server; nothing here is a substitute for a real
+    # deployment, and the runner refuses to proceed unless every answer says it
+    # is emulated (x-sasjs-emulated).
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        node-version: [24]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Use Node.js ${{ matrix.node-version }}
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ matrix.node-version }}
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Install the test app's dependencies
+        run: npm ci --prefix sasjs-tests
+
+      - name: Build the adapter, which the test app bundles
+        run: npm run build
+
+      - name: Install the emulated estate
+        # Its own prefix rather than a declared dependency: the server's tree
+        # pulls a database driver and an express stack this package does not
+        # otherwise carry, and a prefix keeps both the lockfile and the audit
+        # gate untouched. Bump the pin deliberately; the runner asserts the
+        # version by its x-sasjs-emulated header.
+        run: >-
+          npm install --prefix "$RUNNER_TEMP/viya"
+          --ignore-scripts --no-audit --no-fund
+          @sasjs/server@8.21.0
+
+      - name: Run the browser suite against the emulated estate
+        env:
+          SASJS_SERVER_BIN: ${{ runner.temp }}/viya/node_modules/.bin/sasjs-server
+          CYPRESS_CACHE_FOLDER: ~/.cache/Cypress
+        run: node sasjs-tests/local-viya/run.mjs
+
+      - name: Show the card inventory
+        if: always()
+        run: cat cypress/evidence/cards-normal.json cypress/evidence/cards-debug.json || true
