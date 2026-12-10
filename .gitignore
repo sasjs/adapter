@@ -12,3 +12,6 @@ docs
 /coverage
 
 .DS_Store
+
+# card inventory written by cypress/support/index.js
+cypress/evidence

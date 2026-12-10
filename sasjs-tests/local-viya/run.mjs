@@ -1,0 +1,282 @@
+/**
+ * Runs the browser suite in sasjs-tests against either a running Viya
+ * deployment or an emulated estate served by @sasjs/server.
+ *
+ * No emulation:  VIYA_SERVER_URL=https://viya.example.com \
+ *                VIYA_USERNAME=... VIYA_PASSWORD=... node sasjs-tests/local-viya/run.mjs
+ *
+ * Emulated:      SASJS_SERVER_BIN=<path to the sasjs-server binary> \
+ *                node sasjs-tests/local-viya/run.mjs
+ *
+ * The suite is the same in both modes. Under emulation the Compute cards name a
+ * registered JS twin in a leading comment; a real Compute server executes the
+ * comment as an ordinary SAS comment and runs the rest of the program.
+ *
+ * The emulated estate's answers all carry `x-sasjs-emulated`, and the runner
+ * asserts it, so a green result can never be mistaken for a real deployment.
+ */
+import { spawn } from 'node:child_process'
+import {
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+  mkdirSync,
+  copyFileSync,
+  existsSync,
+  cpSync
+} from 'node:fs'
+import { createServer } from 'node:net'
+import { createServer as createHttpServer } from 'node:http'
+import { tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const here = dirname(fileURLToPath(import.meta.url))
+const testsDir = resolve(here, '..')
+const repoRoot = resolve(testsDir, '..')
+const appLoc = '/Public/app/adapter-tests'
+
+const log = (...args) => console.log('[local-viya]', ...args)
+
+const freePort = () =>
+  new Promise((ok) => {
+    const s = createServer()
+    s.listen(0, '127.0.0.1')
+    s.on('listening', () => {
+      const { port } = s.address()
+      s.close(() => ok(port))
+    })
+  })
+
+const ready = async (url, child) => {
+  for (let i = 0; i < 300; i++) {
+    if (child.exitCode !== null) throw new Error('server exited during startup')
+    try {
+      if ((await fetch(url)).ok) return
+    } catch {}
+    await new Promise((r) => setTimeout(r, 100))
+  }
+  throw new Error(`server did not answer ${url}`)
+}
+
+// The suite is normally driven against `vite dev`; CI has no interactive
+// server, so serve the built site from dist. Only files under dist are read.
+const types = {
+  '.html': 'text/html',
+  '.js': 'text/javascript',
+  '.css': 'text/css',
+  '.json': 'application/json',
+  '.png': 'image/png',
+  '.svg': 'image/svg+xml',
+  '.ico': 'image/x-icon'
+}
+
+const serve = (dir, port) =>
+  new Promise((ok, fail) => {
+    const server = createHttpServer((req, res) => {
+      const url = new URL(req.url, 'http://localhost')
+      let file = join(dir, decodeURIComponent(url.pathname))
+      if (!file.startsWith(dir)) {
+        res.writeHead(403).end()
+        return
+      }
+      if (url.pathname === '/' || url.pathname === '')
+        file = join(dir, 'index.html')
+      try {
+        const body = readFileSync(file)
+        res.writeHead(200, {
+          'content-type':
+            types[file.slice(file.lastIndexOf('.'))] ||
+            'application/octet-stream'
+        })
+        res.end(body)
+      } catch {
+        res.writeHead(404).end()
+      }
+    })
+    server.on('error', fail)
+    server.listen(port, '127.0.0.1', () => ok(server))
+  })
+
+const run = (cmd, args, cwd, env) =>
+  new Promise((ok, fail) => {
+    const child = spawn(cmd, args, { cwd, env, stdio: 'inherit' })
+    child.on('error', fail)
+    child.on('exit', (code, signal) =>
+      code === 0
+        ? ok()
+        : fail(new Error(`${cmd} exited ${code} ${signal || ''}`))
+    )
+  })
+
+// The app bundles whatever sits in sasjs-tests/node_modules/@sasjs/adapter.
+// Point it at this repository's build so the suite tests the tree it lives in.
+const useLocalBuild = () => {
+  const build = join(repoRoot, 'build')
+  const target = join(testsDir, 'node_modules/@sasjs/adapter')
+  if (!existsSync(join(build, 'index.js'))) {
+    throw new Error(
+      'build/ is missing: run `npm run build` at the repository root first'
+    )
+  }
+  rmSync(target, { recursive: true, force: true })
+  cpSync(build, target, { recursive: true })
+  for (const file of ['package.json', 'README.md', 'LICENSE'])
+    copyFileSync(join(repoRoot, file), join(target, file))
+  log('app now bundles the adapter built from this tree')
+}
+
+const cardsOf = (file) => JSON.parse(readFileSync(file, 'utf8'))
+
+const main = async () => {
+  const estate = process.env.VIYA_SERVER_URL
+  const configPath = join(testsDir, 'public/config.json')
+  const originalConfig = readFileSync(configPath, 'utf8')
+  const evidence = join(repoRoot, 'cypress/evidence')
+  rmSync(evidence, { recursive: true, force: true })
+  mkdirSync(evidence, { recursive: true })
+
+  let server
+  let base = estate
+  let work
+  const env = {
+    ...process.env,
+    CYPRESS_CACHE_FOLDER: process.env.CYPRESS_CACHE_FOLDER
+  }
+
+  try {
+    if (!estate) {
+      const bin = process.env.SASJS_SERVER_BIN
+      if (!bin || !existsSync(bin))
+        throw new Error(
+          'SASJS_SERVER_BIN must name a sasjs-server binary, or VIYA_SERVER_URL must be set'
+        )
+      const port = await freePort()
+      base = `http://127.0.0.1:${port}`
+      work = mkdtempSync(join(tmpdir(), 'adapter-tests-viya-'))
+
+      // A disposable drive holding the twins, and the registry that authorises them.
+      const root = join(work, 'root')
+      const drive = join(root, 'drive/files', appLoc, 'services')
+      for (const dir of ['home', 'tmp', 'root/drive/files', 'root/logs'])
+        mkdirSync(join(work, dir), { recursive: true })
+      cpSync(join(here, 'fixtures'), join(drive, 'common'), { recursive: true })
+      cpSync(join(here, 'fixtures'), join(drive, 'mock'), { recursive: true })
+      const registry = {}
+      for (const name of ['sendArr', 'sendObj', 'sendMacVars'])
+        registry[`${appLoc}/services/common/${name}`] =
+          `${appLoc}/services/common/${name}.js`
+      for (const name of ['execCompleted', 'execFailed'])
+        registry[`${appLoc}/services/mock/${name}`] =
+          `${appLoc}/services/mock/${name}.js`
+
+      server = spawn(bin, {
+        env: {
+          ...process.env,
+          HOME: join(work, 'home'),
+          TMPDIR: join(work, 'tmp'),
+          MODE: 'desktop',
+          RUN_TIMES: 'js',
+          NODE_PATH: process.execPath,
+          HTTP_PORT: String(port),
+          HTTP_BIND_ADDRESS: '127.0.0.1',
+          SASJS_ROOT: root,
+          EMULATE_VIYA: 'true',
+          LOCAL_VIYA_JS_JOBS: JSON.stringify(registry)
+        },
+        stdio: 'inherit'
+      })
+      await ready(`${base}/compute/contexts`, server)
+
+      const answer = await fetch(`${base}/compute/contexts`)
+      const header = answer.headers.get('x-sasjs-emulated')
+      if (!header)
+        throw new Error(
+          'the server answered without x-sasjs-emulated: this run is not against an emulated estate'
+        )
+      log(`emulated estate at ${base} (${header})`)
+    } else {
+      log(`real estate at ${estate}`)
+    }
+
+    writeFileSync(
+      configPath,
+      JSON.stringify(
+        {
+          userName: process.env.VIYA_USERNAME || '',
+          password: process.env.VIYA_PASSWORD || '',
+          sasJsConfig: {
+            loginMechanism: 'Redirected',
+            serverUrl: base,
+            appLoc,
+            serverType: 'SASVIYA',
+            debug: false,
+            contextName: process.env.VIYA_CONTEXT_NAME || 'SASjs Mock context',
+            useComputeApi: true
+          }
+        },
+        null,
+        2
+      ) + '\n'
+    )
+
+    useLocalBuild()
+    await run('npm', ['run', 'build'], testsDir, env)
+    const sitePort = await freePort()
+    const site = await serve(join(testsDir, 'dist'), sitePort)
+    try {
+      await run(
+        'npm',
+        [
+          'run',
+          'cy:run',
+          '--',
+          '--spec',
+          'cypress/integration/sasjs.tests.ts',
+          '--env',
+          [
+            `sasjsTestsUrl=http://127.0.0.1:${sitePort}`,
+            'testingFinishTimeout=180000'
+          ].join(','),
+          '--config',
+          `screenshotsFolder=${join(evidence, 'screenshots')},video=false`
+        ],
+        repoRoot,
+        env
+      )
+    } finally {
+      site.close()
+    }
+  } finally {
+    writeFileSync(configPath, originalConfig)
+    if (server) server.kill('SIGTERM')
+    if (work && !process.env.KEEP_LOCAL_VIYA)
+      rmSync(work, { recursive: true, force: true })
+  }
+
+  // Cypress asserts that no card failed; this adds the inventory so a green run
+  // states which cards ran, and a skipped test cannot read as a pass.
+  const expected = Number(process.env.EXPECTED_CARDS || 53)
+  for (const mode of ['normal', 'debug']) {
+    const file = join(evidence, `cards-${mode}.json`)
+    if (!existsSync(file))
+      throw new Error(`missing evidence for the ${mode} run`)
+    const cards = cardsOf(file)
+    const failed = cards.filter((card) => card.status !== 'passed')
+    if (failed.length)
+      throw new Error(
+        `${mode}: ${failed.length} card(s) did not pass: ${failed
+          .map((card) => card.title)
+          .join(', ')}`
+      )
+    if (cards.length !== expected)
+      throw new Error(`${mode}: ${cards.length} cards, expected ${expected}`)
+    log(`${mode}: ${cards.length}/${expected} cards passed`)
+  }
+}
+
+main().catch((error) => {
+  console.error('[local-viya]', error.message)
+  process.exitCode = 1
+})

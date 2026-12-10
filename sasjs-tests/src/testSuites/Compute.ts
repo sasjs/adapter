@@ -77,7 +77,14 @@ export const computeTests = (adapter: SASjs, appLoc: string): TestSuite => ({
       title: 'Execute Script Viya - complete job',
       description: 'Should execute sas file and return log',
       test: () => {
-        const fileLines = [`data;`, `do x=1 to 100;`, `output;`, `end;`, `run;`]
+        const fileLines = [
+          ` /* SASJS_MOCK: /Public/app/adapter-tests/services/mock/execCompleted */`,
+          `data;`,
+          `do x=1 to 100;`,
+          `output;`,
+          `end;`,
+          `run;`
+        ]
 
         return adapter.executeScript({
           fileName: 'sasCode.sas',
@@ -87,16 +94,23 @@ export const computeTests = (adapter: SASjs, appLoc: string): TestSuite => ({
         })
       },
       assertion: (res: any) => {
-        const expectedLogContent = `1    data;\\n2    do x=1 to 100;\\n3    output;\\n4    end;\\n5    run;\\n\\n`
-
-        return validateLog(expectedLogContent, res.log)
+        // Match actual source lines, not the comment, without pinning line numbers.
+        return (
+          res?.job?.state === 'completed' &&
+          /(?:^|\n)[ \t]*\d+[ \t]+data;\r?\n[ \t]*\d+[ \t]+do x=1 to 100;\r?\n[ \t]*\d+[ \t]+output;\r?\n[ \t]*\d+[ \t]+end;\r?\n[ \t]*\d+[ \t]+run;(?:\r?\n|$)/.test(
+            res.log
+          )
+        )
       }
     },
     {
       title: 'Execute Script Viya - failed job',
       description: 'Should execute sas file and return log',
       test: () => {
-        const fileLines = [`%abort;`]
+        const fileLines = [
+          ' /* SASJS_MOCK: /Public/app/adapter-tests/services/mock/execFailed */',
+          `%abort;`
+        ]
 
         return adapter
           .executeScript({
@@ -105,22 +119,23 @@ export const computeTests = (adapter: SASjs, appLoc: string): TestSuite => ({
             contextName: 'SAS Studio compute context',
             debug: true
           })
-          .catch((err: any) => err)
+          .then(
+            () => null,
+            (error: any) => error
+          )
       },
       assertion: (res: any) => {
-        const expectedLogContent = `1    %abort;\\nERROR: The %ABORT statement is not valid in open code.\\n`
-
-        return validateLog(expectedLogContent, res.log)
+        return (
+          res?.name === 'ComputeJobExecutionError' &&
+          res?.job?.state === 'failed' &&
+          /(?:^|\n)[ \t]*\d+[ \t]+%abort;\r?\nERROR: The %ABORT statement is not valid in open code\.(?:\r?\n|$)/.test(
+            res.log
+          )
+        )
       }
     }
   ]
 })
-
-const validateLog = (text: string, log: string): boolean => {
-  const isValid = JSON.stringify(log).includes(text)
-
-  return isValid
-}
 
 const validate = (expectedProperties: string[], data: any): boolean => {
   const actualProperties = Object.keys(data)
