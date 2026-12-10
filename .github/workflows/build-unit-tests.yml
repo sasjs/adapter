@@ -272,28 +272,6 @@ jobs:
         # other way the crypto chain reaches the bundle (sasjs/utils#275).
         run: node scripts/bundle-check.mjs
 
-  windows-audit:
-    # The gate runs before any dependency installation. Unlike the Linux build's
-    # separately pinned npm 12, this leg uses the npm supplied by setup-node.
-    # It also runs the migration suite directly, without npm ci or Jest.
-    runs-on: windows-latest
-    permissions:
-      contents: read
-    strategy:
-      fail-fast: false
-      matrix:
-        node-version: [22, 24]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Use Node.js ${{ matrix.node-version }}
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: ${{ matrix.node-version }}
-      - name: Check npm audit before npm ci
-        run: node scripts/audit-check.mjs
-      - name: Test audit migration without installing dependencies
-        run: node --test scripts/audit-migration.test.mjs
-
   browser-tests-viya:
     # The browser suite against an emulated Viya estate, so a pull request can
     # exercise a Viya-targeted app with no estate, no credentials and no engine.
@@ -348,3 +326,25 @@ jobs:
       - name: Show the card inventory
         if: always()
         run: cat cypress/evidence/cards-normal.json cypress/evidence/cards-debug.json || true
+
+  windows-audit:
+    # The gate runs before any dependency installation. Unlike the Linux build's
+    # separately pinned npm 12, this leg uses the npm supplied by setup-node.
+    # It also runs the migration suite directly, without npm ci or Jest.
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        node-version: [22, 24]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Use Node.js ${{ matrix.node-version }}
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ matrix.node-version }}
+      - name: Check npm audit before npm ci
+        run: node scripts/audit-check.mjs
+      - name: Test audit migration without installing dependencies
+        run: node --test scripts/audit-migration.test.mjs
