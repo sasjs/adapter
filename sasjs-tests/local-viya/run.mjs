@@ -140,10 +140,7 @@ const main = async () => {
   let server
   let base = estate
   let work
-  const env = {
-    ...process.env,
-    CYPRESS_CACHE_FOLDER: process.env.CYPRESS_CACHE_FOLDER
-  }
+  const env = { ...process.env }
 
   try {
     if (!estate) {
