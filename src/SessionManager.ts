@@ -26,7 +26,6 @@ export class SessionManager {
   // INFO: session pool
   private sessions: Session[] = []
   private currentContext: Context | null = null
-  private settingContext: boolean = false
   private contextPromise?: Promise<void>
   private _debug: boolean = false
   private printedSessionState = {
@@ -268,11 +267,7 @@ export class SessionManager {
    *
    * Callers arrive here concurrently - `getSession` starts one session creation
    * while awaiting another - so an attempt in flight is shared rather than
-   * repeated, and its failure reaches every caller waiting on it. Previously a
-   * second caller polled a `settingContext` flag until `currentContext` appeared;
-   * when the attempt threw - a context name the estate does not have, for
-   * instance - the flag was never cleared and the poller span forever, with no
-   * request outstanding and no error, so the caller hung instead of reporting.
+   * repeated, and its failure reaches every caller waiting on it.
    *
    * @param accessToken - an optional access token.
    * @returns - a promise which resolves when current context is set.
@@ -281,8 +276,6 @@ export class SessionManager {
     if (this.currentContext) return
 
     if (this.contextPromise) return this.contextPromise
-
-    this.settingContext = true
 
     this.contextPromise = (async () => {
       const url = `${this.serverUrl}/compute/contexts?limit=10000`
@@ -318,7 +311,6 @@ export class SessionManager {
       } finally {
         // Cleared on every path, so a failed attempt does not leave later
         // callers waiting for a context that is not coming.
-        this.settingContext = false
         this.contextPromise = undefined
       }
     })()
