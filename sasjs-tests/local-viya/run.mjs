@@ -5,6 +5,10 @@
  * No emulation:  VIYA_SERVER_URL=https://viya.example.com \
  *                VIYA_USERNAME=... VIYA_PASSWORD=... node sasjs-tests/local-viya/run.mjs
  *
+ *                The credentials reach the spec through Cypress's environment
+ *                and are typed into the app's login form. This runner never
+ *                writes them to a file or passes them as an argument.
+ *
  * Emulated:      SASJS_SERVER_BIN=<path to the sasjs-server binary> \
  *                node sasjs-tests/local-viya/run.mjs
  *
@@ -20,7 +24,6 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
-  writeFileSync,
   mkdirSync,
   copyFileSync,
   existsSync,
@@ -62,6 +65,9 @@ const ready = async (url, child) => {
 
 // The suite is normally driven against `vite dev`; CI has no interactive
 // server, so serve the built site from dist. Only files under dist are read.
+// `generated` maps a path to a body answered from memory instead: the run's
+// config.json is served that way, so the tracked sasjs-tests/public/config.json
+// is never rewritten and no run, interrupted or not, leaves its config in a file.
 const types = {
   '.html': 'text/html',
   '.js': 'text/javascript',
@@ -72,7 +78,7 @@ const types = {
   '.ico': 'image/x-icon'
 }
 
-const serve = (dir, port) =>
+const serve = (dir, port, generated = {}) =>
   new Promise((ok, fail) => {
     const server = createHttpServer((req, res) => {
       const url = new URL(req.url, 'http://localhost')
@@ -85,6 +91,11 @@ const serve = (dir, port) =>
         return
       }
       if (pathname === '' || pathname === '/') pathname = '/index.html'
+      if (Object.hasOwn(generated, pathname)) {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(generated[pathname])
+        return
+      }
       // The URL parser normalises before this decode, so an encoded dot-segment
       // arrives here as `..`; containment is decided on the resolved path, not
       // on a string prefix (a sibling `dir-other` also starts with `dir`).
@@ -138,12 +149,30 @@ const useLocalBuild = () => {
   log('app now bundles the adapter built from this tree')
 }
 
-const cardsOf = (file) => JSON.parse(readFileSync(file, 'utf8'))
+// The suites the app runs against a SASVIYA server (sasjs-tests/src/main.ts).
+// The card check below compares what the app declared with what it rendered,
+// and both shrink together if the app stops adding a suite, so the suites are
+// required by name. Cards are not listed: adding or removing one needs no edit.
+const viyaSuites = [
+  'sendArr',
+  'sendObj',
+  'Special Cases',
+  'SASjs Requests',
+  'File Upload Tests',
+  'runAsTask behaviour',
+  'Compute'
+]
+
+const inventoryOf = (file) => JSON.parse(readFileSync(file, 'utf8'))
+const nameOf = ({ suite, title }) => `${suite} / ${title}`
+const tally = (names) => {
+  const counts = new Map()
+  for (const name of names) counts.set(name, (counts.get(name) || 0) + 1)
+  return counts
+}
 
 const main = async () => {
   const estate = process.env.VIYA_SERVER_URL
-  const configPath = join(testsDir, 'public/config.json')
-  const originalConfig = readFileSync(configPath, 'utf8')
   const evidence = join(repoRoot, 'cypress/evidence')
   rmSync(evidence, { recursive: true, force: true })
   mkdirSync(evidence, { recursive: true })
@@ -208,14 +237,15 @@ const main = async () => {
       log(`real estate at ${estate}`)
     }
 
-    writeFileSync(
-      configPath,
+    // The app's config for this run. It carries no credentials: nothing in
+    // the app reads any, and the login form is filled by the spec. Against an
+    // estate that form has to submit them, which is the Default mechanism;
+    // Redirected opens a SASLogon window instead and ignores what was typed.
+    const config =
       JSON.stringify(
         {
-          userName: process.env.VIYA_USERNAME || '',
-          password: process.env.VIYA_PASSWORD || '',
           sasJsConfig: {
-            loginMechanism: 'Redirected',
+            loginMechanism: estate ? 'Default' : 'Redirected',
             serverUrl: base,
             appLoc,
             serverType: 'SASVIYA',
@@ -227,12 +257,24 @@ const main = async () => {
         null,
         2
       ) + '\n'
-    )
+
+    // The spec reads the estate's credentials from Cypress's own environment.
+    // This runner hands them over in the child's environment only: it writes
+    // them to no file and puts them on no command line.
+    const cypressEnv = { ...env }
+    if (estate) {
+      if (process.env.VIYA_USERNAME)
+        cypressEnv.CYPRESS_username = process.env.VIYA_USERNAME
+      if (process.env.VIYA_PASSWORD)
+        cypressEnv.CYPRESS_password = process.env.VIYA_PASSWORD
+    }
 
     useLocalBuild()
     await run('npm', ['run', 'build'], testsDir, env)
     const sitePort = await freePort()
-    const site = await serve(join(testsDir, 'dist'), sitePort)
+    const site = await serve(join(testsDir, 'dist'), sitePort, {
+      '/config.json': config
+    })
     try {
       await run(
         'npm',
@@ -251,36 +293,67 @@ const main = async () => {
           `screenshotsFolder=${join(evidence, 'screenshots')},video=false`
         ],
         repoRoot,
-        env
+        cypressEnv
       )
     } finally {
       site.close()
     }
   } finally {
-    writeFileSync(configPath, originalConfig)
     if (server) server.kill('SIGTERM')
     if (work && !process.env.KEEP_LOCAL_VIYA)
       rmSync(work, { recursive: true, force: true })
   }
 
-  // Cypress asserts that no card failed; this adds the inventory so a green run
-  // states which cards ran, and a skipped test cannot read as a pass.
-  const expected = Number(process.env.EXPECTED_CARDS || 53)
+  // Cypress asserts that no card failed; this adds the inventory, so a green run
+  // states which cards ran and a card that never rendered cannot read as a pass.
+  // The expectation is what the app itself declared (the suites it handed its
+  // runner), not a total kept here: adding a card needs no edit in this file, and
+  // a card that goes missing is named.
   for (const mode of ['normal', 'debug']) {
     const file = join(evidence, `cards-${mode}.json`)
     if (!existsSync(file))
       throw new Error(`missing evidence for the ${mode} run`)
-    const cards = cardsOf(file)
+    const { declared, cards } = inventoryOf(file)
+
+    const want = tally(declared.map(nameOf))
+    const got = tally(cards.map(nameOf))
+    const suites = tally(declared.map((card) => card.suite))
+    const problems = []
+    const absent = viyaSuites.filter((suite) => !suites.has(suite))
+    if (absent.length)
+      problems.push(
+        `the app declared no cards for suite(s) a SASVIYA run carries: ${absent.join(', ')}`
+      )
     const failed = cards.filter((card) => card.status !== 'passed')
     if (failed.length)
-      throw new Error(
-        `${mode}: ${failed.length} card(s) did not pass: ${failed
-          .map((card) => card.title)
+      problems.push(
+        `${failed.length} card(s) did not pass: ${failed
+          .map((card) => `${nameOf(card)} (${card.status})`)
           .join(', ')}`
       )
-    if (cards.length !== expected)
-      throw new Error(`${mode}: ${cards.length} cards, expected ${expected}`)
-    log(`${mode}: ${cards.length}/${expected} cards passed`)
+    const missing = [...want].filter(([name, n]) => (got.get(name) || 0) < n)
+    if (missing.length)
+      problems.push(
+        `${missing.length} declared card(s) were not rendered: ${missing
+          .map(([name]) => name)
+          .join(', ')}`
+      )
+    const extra = [...got].filter(([name, n]) => n > (want.get(name) || 0))
+    if (extra.length)
+      problems.push(
+        `${extra.length} rendered card(s) are not declared by the suite: ${extra
+          .map(([name]) => name)
+          .join(', ')}`
+      )
+    if (problems.length) throw new Error(`${mode}: ${problems.join('; ')}`)
+
+    log(
+      `${mode}: ${cards.length}/${declared.length} declared cards passed (${[
+        ...suites
+      ]
+        .map(([suite, n]) => `${suite} ${n}`)
+        .join(', ')})`
+    )
   }
 }
 

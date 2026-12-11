@@ -117,23 +117,43 @@ context('sasjs-tests', function () {
   })
 })
 
-// Record every card's outcome. "2 tests passed" says nothing about the 53 cards
-// behind them, so a card that never ran, or ran and failed, would read as a
-// pass; sasjs-tests/local-viya/run.mjs fails the run on any non-passing card.
+// Record what the app declared and what it rendered. "2 tests passed" says
+// nothing about the cards behind them, so a card that never rendered, or ran and
+// failed, would read as a pass; sasjs-tests/local-viya/run.mjs compares the two
+// lists and fails the run on any difference or any non-passing card.
+// `declared` is the suites the app handed its runner; `cards` is the DOM.
 // This lives in the spec, not in the shared support file: other specs drive the
 // app to states where no card is rendered, and a hook there would fail them.
 afterEach(function () {
-  cy.get('test-card').then((cards) => {
-    const mode = this.currentTest.title.includes('debug on')
+  cy.get('tests-view').then(($view) => {
+    const mode = this.currentTest!.title.includes('debug on')
       ? 'debug'
       : 'normal'
-    const data = Array.from(cards, (card) => ({
-      title: card.shadowRoot?.querySelector('.header h3')?.textContent?.trim(),
-      status: card.getAttribute('status'),
-      error:
-        card.shadowRoot?.querySelector('.error pre')?.textContent?.trim() ||
-        null
-    }))
-    cy.writeFile(`cypress/evidence/cards-${mode}.json`, data)
+    const view = $view[0] as HTMLElement & {
+      testSuites: { name: string; tests: { title: string }[] }[]
+    }
+    const declared = view.testSuites.flatMap((suite) =>
+      suite.tests.map((test) => ({ suite: suite.name, title: test.title }))
+    )
+    const cards = Array.from(
+      view.shadowRoot?.querySelectorAll('test-suite') ?? []
+    ).flatMap((suite) =>
+      Array.from(
+        suite.shadowRoot?.querySelectorAll('test-card') ?? [],
+        (card) => ({
+          suite: suite.shadowRoot
+            ?.querySelector('.header h2')
+            ?.textContent?.trim(),
+          title: card.shadowRoot
+            ?.querySelector('.header h3')
+            ?.textContent?.trim(),
+          status: card.getAttribute('status'),
+          error:
+            card.shadowRoot?.querySelector('.error pre')?.textContent?.trim() ||
+            null
+        })
+      )
+    )
+    cy.writeFile(`cypress/evidence/cards-${mode}.json`, { declared, cards })
   })
 })
