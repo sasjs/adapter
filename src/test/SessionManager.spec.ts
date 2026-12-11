@@ -356,13 +356,105 @@ describe('SessionManager', () => {
     })
   })
 
-  describe('waitForCurrentContext', () => {
-    it('should resolve when current context is ready', async () => {
-      sessionManager['settingContext'] = true
-      sessionManager['contextName'] = 'test context'
+  describe('a context that is not on the estate', () => {
+    const otherContext: Context = {
+      name: 'Some other context',
+      id: 'other-context-id',
+      createdBy: 'string',
+      version: 1
+    }
 
-      await expect(sessionManager['waitForCurrentContext']()).toResolve()
+    it('should reject rather than wait forever', async () => {
+      jest.spyOn(requestClient, 'get').mockImplementation(() =>
+        Promise.resolve({
+          result: { items: [otherContext] },
+          etag: '',
+          status: 200
+        })
+      )
+
+      sessionManager['currentContext'] = null
+      sessionManager['contextName'] = 'SAS Job Execution compute context'
+
+      // The bug this covers: the sibling session creation waited on a flag the
+      // failed attempt never cleared, so the caller hung with no request
+      // outstanding instead of being told the context is not there.
+      const outcome = await Promise.race([
+        sessionManager.getSession().then(
+          () => 'resolved',
+          (error: Error) => error
+        ),
+        new Promise((resolve) =>
+          setTimeout(() => resolve('still waiting'), 500)
+        )
+      ])
+
+      expect(outcome).not.toEqual('still waiting')
+      expect((outcome as Error).message).toMatch(
+        /The context 'SAS Job Execution compute context' was not found/
+      )
+    })
+
+    it('should clear the flag after a failed attempt so a later call retries', async () => {
+      jest.spyOn(requestClient, 'get').mockImplementation(() =>
+        Promise.resolve({
+          result: { items: [otherContext] },
+          etag: '',
+          status: 200
+        })
+      )
+
+      sessionManager['currentContext'] = null
+      sessionManager['contextName'] = 'SAS Job Execution compute context'
+
+      await expect(sessionManager['setCurrentContext']()).rejects.toThrow(
+        /was not found/
+      )
       expect(sessionManager['settingContext']).toEqual(false)
+
+      const wanted: Context = {
+        name: 'SAS Job Execution compute context',
+        id: 'wanted-context-id',
+        createdBy: 'string',
+        version: 1
+      }
+
+      jest.spyOn(requestClient, 'get').mockImplementation(() =>
+        Promise.resolve({
+          result: { items: [otherContext, wanted] },
+          etag: '',
+          status: 200
+        })
+      )
+
+      await expect(sessionManager['setCurrentContext']()).toResolve()
+      expect(sessionManager['currentContext']).toEqual(wanted)
+    })
+
+    it('should share one attempt between concurrent callers', async () => {
+      const get = jest.spyOn(requestClient, 'get').mockImplementation(() =>
+        Promise.resolve({
+          result: { items: [otherContext] },
+          etag: '',
+          status: 200
+        })
+      )
+
+      sessionManager['currentContext'] = null
+      sessionManager['contextName'] = 'SAS Job Execution compute context'
+
+      const first = sessionManager['setCurrentContext']().catch(
+        (error: Error) => error
+      )
+      const second = sessionManager['setCurrentContext']().catch(
+        (error: Error) => error
+      )
+
+      const [a, b] = await Promise.all([first, second])
+
+      expect((a as Error).message).toMatch(/was not found/)
+      expect((b as Error).message).toMatch(/was not found/)
+      expect(get).toHaveBeenCalledTimes(1)
     })
   })
 

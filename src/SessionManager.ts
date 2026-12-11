@@ -27,6 +27,7 @@ export class SessionManager {
   private sessions: Session[] = []
   private currentContext: Context | null = null
   private settingContext: boolean = false
+  private contextPromise?: Promise<void>
   private _debug: boolean = false
   private printedSessionState = {
     printed: false,
@@ -221,24 +222,6 @@ export class SessionManager {
   }
 
   /**
-   * Waits for the current context to be set.
-   * @returns - a promise which resolves when current context is set.
-   */
-  private async waitForCurrentContext(): Promise<void> {
-    return new Promise((resolve) => {
-      const timer = setInterval(() => {
-        if (this.currentContext) {
-          this.settingContext = false
-
-          clearInterval(timer)
-
-          resolve()
-        }
-      }, 100)
-    })
-  }
-
-  /**
    * Creates and waits for session to be ready.
    * @param accessToken - an optional access token.
    * @returns - a promise which resolves with a session.
@@ -246,13 +229,7 @@ export class SessionManager {
   private async createAndWaitForSession(
     accessToken?: string
   ): Promise<Session> {
-    if (!this.currentContext) {
-      if (!this.settingContext) {
-        await this.setCurrentContext(accessToken)
-      } else {
-        await this.waitForCurrentContext()
-      }
-    }
+    if (!this.currentContext) await this.setCurrentContext(accessToken)
 
     const url = `${this.serverUrl}/compute/contexts/${
       this.currentContext!.id
@@ -288,45 +265,65 @@ export class SessionManager {
 
   /**
    * Sets current context.
+   *
+   * Callers arrive here concurrently - `getSession` starts one session creation
+   * while awaiting another - so an attempt in flight is shared rather than
+   * repeated, and its failure reaches every caller waiting on it. Previously a
+   * second caller polled a `settingContext` flag until `currentContext` appeared;
+   * when the attempt threw - a context name the estate does not have, for
+   * instance - the flag was never cleared and the poller span forever, with no
+   * request outstanding and no error, so the caller hung instead of reporting.
+   *
    * @param accessToken - an optional access token.
    * @returns - a promise which resolves when current context is set.
    */
   private async setCurrentContext(accessToken?: string): Promise<void> {
-    if (!this.currentContext) {
+    if (this.currentContext) return
+
+    if (this.contextPromise) return this.contextPromise
+
+    this.settingContext = true
+
+    this.contextPromise = (async () => {
       const url = `${this.serverUrl}/compute/contexts?limit=10000`
 
-      this.settingContext = true
+      try {
+        const { result: contexts } = await this.requestClient
+          .get<{
+            items: Context[]
+          }>(url, accessToken)
+          .catch((err: ApiErrorResponse) => {
+            throw prefixMessage(
+              this.getErrorMessage(err, url, 'GET'),
+              `Error while getting list of contexts. `
+            )
+          })
 
-      const { result: contexts } = await this.requestClient
-        .get<{
-          items: Context[]
-        }>(url, accessToken)
-        .catch((err: ApiErrorResponse) => {
-          throw prefixMessage(
-            this.getErrorMessage(err, url, 'GET'),
-            `Error while getting list of contexts. `
-          )
-        })
+        const contextsList =
+          contexts && contexts.items && contexts.items.length
+            ? contexts.items
+            : []
 
-      const contextsList =
-        contexts && contexts.items && contexts.items.length
-          ? contexts.items
-          : []
-
-      const currentContext = contextsList.find(
-        (c: any) => c.name === this.contextName
-      )
-
-      if (!currentContext) {
-        throw new Error(
-          `The context '${this.contextName}' was not found on the server ${this.serverUrl}.`
+        const currentContext = contextsList.find(
+          (c: any) => c.name === this.contextName
         )
+
+        if (!currentContext) {
+          throw new Error(
+            `The context '${this.contextName}' was not found on the server ${this.serverUrl}.`
+          )
+        }
+
+        this.currentContext = currentContext
+      } finally {
+        // Cleared on every path, so a failed attempt does not leave later
+        // callers waiting for a context that is not coming.
+        this.settingContext = false
+        this.contextPromise = undefined
       }
+    })()
 
-      this.currentContext = currentContext
-
-      Promise.resolve()
-    }
+    return this.contextPromise
   }
 
   /**
