@@ -13,5 +13,5 @@ docs
 
 .DS_Store
 
-# card inventory written by cypress/support/index.js
+# card inventory written by cypress/integration/sasjs.tests.ts
 cypress/evidence
