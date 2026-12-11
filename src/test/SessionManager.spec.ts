@@ -376,9 +376,6 @@ describe('SessionManager', () => {
       sessionManager['currentContext'] = null
       sessionManager['contextName'] = 'SAS Job Execution compute context'
 
-      // The bug this covers: the sibling session creation waited on a flag the
-      // failed attempt never cleared, so the caller hung with no request
-      // outstanding instead of being told the context is not there.
       const outcome = await Promise.race([
         sessionManager.getSession().then(
           () => 'resolved',
@@ -395,8 +392,8 @@ describe('SessionManager', () => {
       )
     })
 
-    it('should clear the flag after a failed attempt so a later call retries', async () => {
-      jest.spyOn(requestClient, 'get').mockImplementation(() =>
+    it('should retry on a later call once a failed attempt has settled', async () => {
+      const get = jest.spyOn(requestClient, 'get').mockImplementation(() =>
         Promise.resolve({
           result: { items: [otherContext] },
           etag: '',
@@ -404,13 +401,26 @@ describe('SessionManager', () => {
         })
       )
 
+      sessionManager['sessions'] = []
       sessionManager['currentContext'] = null
       sessionManager['contextName'] = 'SAS Job Execution compute context'
 
-      await expect(sessionManager['setCurrentContext']()).rejects.toThrow(
-        /was not found/
+      jest.spyOn(requestClient, 'post').mockImplementation(
+        () =>
+          Promise.resolve({
+            result: {
+              ...getMockSession(),
+              state: SessionState.Idle
+            },
+            etag: '',
+            status: 201
+          }) as any
       )
-      expect(sessionManager['settingContext']).toEqual(false)
+      jest
+        .spyOn(sessionManager as any, 'waitForSession')
+        .mockImplementation(() => Promise.resolve())
+
+      await expect(sessionManager.getSession()).rejects.toThrow(/was not found/)
 
       const wanted: Context = {
         name: 'SAS Job Execution compute context',
@@ -419,7 +429,7 @@ describe('SessionManager', () => {
         version: 1
       }
 
-      jest.spyOn(requestClient, 'get').mockImplementation(() =>
+      get.mockImplementation(() =>
         Promise.resolve({
           result: { items: [otherContext, wanted] },
           etag: '',
@@ -427,8 +437,18 @@ describe('SessionManager', () => {
         })
       )
 
-      await expect(sessionManager['setCurrentContext']()).toResolve()
-      expect(sessionManager['currentContext']).toEqual(wanted)
+      const outcome = await Promise.race([
+        sessionManager.getSession().then(
+          (session) => session,
+          (error: Error) => error
+        ),
+        new Promise((resolve) =>
+          setTimeout(() => resolve('still waiting'), 500)
+        )
+      ])
+
+      expect(outcome).not.toEqual('still waiting')
+      expect((outcome as Error).message).toBeUndefined()
     })
 
     it('should share one attempt between concurrent callers', async () => {
@@ -480,7 +500,6 @@ describe('SessionManager', () => {
 
       sessionManager['currentContext'] = null
       sessionManager['contextName'] = contextName
-      sessionManager['settingContext'] = false
 
       await expect(sessionManager['setCurrentContext']()).toResolve()
       expect(sessionManager['currentContext']).toEqual(testContext)
@@ -532,7 +551,6 @@ describe('SessionManager', () => {
 
       sessionManager['currentContext'] = null
       sessionManager['contextName'] = contextName
-      sessionManager['settingContext'] = false
 
       const expectedError = new Error(
         `The context '${contextName}' was not found on the server ${process.env.SERVER_URL}.`
