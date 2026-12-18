@@ -30,9 +30,9 @@ concurrency:
 
 jobs:
   baseline:
-    # v0.18.0: the merge commit, since a tag is not a pin and the action-pins check
+    # v0.20.0: the merge commit, since a tag is not a pin and the action-pins check
     # demands one for every external `uses:`
-    uses: sasjs/release/.github/workflows/coverage-baseline.yml@50aa817d263594d824d20af3498ea593352c78d2 # v0.19.1
+    uses: sasjs/release/.github/workflows/coverage-baseline.yml@b0426ad4b679519847625838a27c142578c9b02c # v0.20.0
     with:
       # required: the toolchain the head summary is measured with has to match
       runs-on: ubuntu-22.04
