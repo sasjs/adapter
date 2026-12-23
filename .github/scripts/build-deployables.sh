@@ -94,9 +94,17 @@ echo "== 4. sasjs build + web for both targets (both offline) =="
 # immediately, before the next target replaces those files. Stamp the existing
 # runtime config per target: the CLI only stamps <sasjs> tags, not config.json.
 # Compile clears sasjsbuild, so preserve each completed target outside it.
+#
+# Clear sasjsbuild before EVERY target, not just before the first. `compile`
+# skips when its content manifest matches the files on disk, and a serverType
+# change alone is not a content change: with 4gl's build still in place, viya
+# reported "Skipping compilation" and packed 4gl's services (ms_webout) into the
+# Viya deploy programme. Reproduced with @sasjs/cli 10.12.1 by flipping only
+# the serverType of a built target.
 TARGET_BUILDS="$(mktemp -d)"
 for target in 4gl viya; do
   echo "   --- $target ---"
+  rm -rf sasjsbuild
   python3 - "$target" <<'PY'
 import json, sys
 with open('sasjs/sasjsconfig.json') as f:

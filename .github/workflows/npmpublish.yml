@@ -42,7 +42,7 @@ jobs:
 
     strategy:
       matrix:
-        node-version: [22]
+        node-version: [24]
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -62,7 +62,7 @@ jobs:
           node-version: ${{ matrix.node-version }}
           registry-url: https://registry.npmjs.org
 
-      # Node 22 ships npm 10.x - OIDC trusted publishing needs npm >= 11.5.1.
+      # The pinned npm (below) is what OIDC trusted publishing needs: npm >= 11.5.1.
       # Pinned to the version the publish path was reviewed with rather than
       # @latest, which would adopt a new npm major into the release path without
       # a commit here.

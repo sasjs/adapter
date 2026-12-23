@@ -22,7 +22,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        node-version: [22, 24]
+        node-version: [24]
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -40,7 +40,7 @@ jobs:
         # package name, so a parser written against npm 11 reports every entry
         # missing. The release job runs npm 12 and parses that report; without
         # this step a pull request parses it with whatever npm the runner ships
-        # (10.x on node 22, 11.x on node 24) and stays green - which is how the
+        # (11.x on node 24) and stays green - which is how the
         # break reached a release run instead of a PR.
         #
         # The script fetches the tarball by version and verifies a recorded
@@ -62,6 +62,9 @@ jobs:
 
       - name: Check release attestation wiring
         run: node --test scripts/attestation-workflow.test.mjs
+
+      - name: Check deployable pack validator tests
+        run: node --test scripts/deployable-check.test.mjs
 
       - name: Check npm audit
         # Bootstrap the lock-pinned shared gate without npm install or lifecycle
@@ -113,9 +116,8 @@ jobs:
         # job runs.
         run: npm run typedoc
 
-      # Node 22 produces the coverage summary the ratchet reads; node 24 runs the
-      # same suite without coverage, as a forward-compatibility check on the
-      # next LTS.
+      # Node 24 is the only toolchain now: it produces the coverage summary the
+      # ratchet reads, and it is the Node the CLI (@sasjs/cli 10.x) requires.
       #
       # The summary comes from jest itself rather than from a coverage-reporting
       # action. The ArtiomTr action checked the pull request's base branch out
@@ -125,16 +127,16 @@ jobs:
       # which is why that action is gone and these steps replace it. The same
       # mechanism runs in sasjs/cli and sasjs/vscode-extension.
       - name: Run unit tests with coverage
-        if: matrix.node-version == 22
+        if: matrix.node-version == 24
         run: npx jest --silent --runInBand --ci --coverage
 
       - name: Run unit tests
-        if: matrix.node-version != 22
+        if: matrix.node-version != 24
         run: npx jest --silent --runInBand --ci
 
       - name: Find the coverage baseline
         id: coverage-baseline
-        if: matrix.node-version == 22
+        if: matrix.node-version == 24
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -152,7 +154,7 @@ jobs:
         # fails the job when there is nothing to download: a missing baseline is
         # a broken gate, and the step that notices should be this one rather
         # than a green tick with a warning buried in the log
-        if: matrix.node-version == 22 && steps.coverage-baseline.outputs.run-id != ''
+        if: matrix.node-version == 24 && steps.coverage-baseline.outputs.run-id != ''
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RUN_ID: ${{ steps.coverage-baseline.outputs.run-id }}
@@ -167,7 +169,7 @@ jobs:
         # "Fail on a coverage regression" step turns the outcome into the job's
         # result. `sasjs-release --help` says why the comparison is the gate.
         continue-on-error: true
-        if: matrix.node-version == 22
+        if: matrix.node-version == 24
         env:
           COVERAGE_NOTE: ${{ steps.coverage-baseline.outputs.source }}
           COVERAGE_MISSING: ${{ steps.coverage-baseline.outputs.missing }}
@@ -181,7 +183,7 @@ jobs:
 
       - name: Report the coverage
         # one comment per pull request, edited in place on each push
-        if: matrix.node-version == 22 && hashFiles('coverage-comment.md') != ''
+        if: matrix.node-version == 24 && hashFiles('coverage-comment.md') != ''
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
@@ -199,7 +201,7 @@ jobs:
           fi
 
       - name: Fail on a coverage regression
-        if: matrix.node-version == 22 && steps.ratchet.outcome != 'success'
+        if: matrix.node-version == 24 && steps.ratchet.outcome != 'success'
         run: |
           echo "::error::The coverage ratchet did not pass - see the coverage comment."
           exit 1
@@ -283,7 +285,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        node-version: [22, 24]
+        node-version: [24]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Use Node.js ${{ matrix.node-version }}
