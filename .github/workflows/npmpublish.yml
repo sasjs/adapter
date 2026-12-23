@@ -215,7 +215,7 @@ jobs:
       - name: Attest the tarball's build provenance
         id: attest
         if: steps.publish.outputs.released == 'true'
-        uses: sasjs/release/.github/actions/attest-assets@50aa817d263594d824d20af3498ea593352c78d2 # v0.19.1
+        uses: sasjs/release/.github/actions/attest-assets@cedf1354b3c7a072fed0ae11a9fa01a74e2ac1aa # v0.21.0
         with:
           subject-path: 'dist/*.tgz'
           version: ${{ steps.prepare.outputs.version }}
