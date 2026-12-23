@@ -127,16 +127,10 @@ jobs:
       # which is why that action is gone and these steps replace it. The same
       # mechanism runs in sasjs/cli and sasjs/vscode-extension.
       - name: Run unit tests with coverage
-        if: matrix.node-version == 24
         run: npx jest --silent --runInBand --ci --coverage
-
-      - name: Run unit tests
-        if: matrix.node-version != 24
-        run: npx jest --silent --runInBand --ci
 
       - name: Find the coverage baseline
         id: coverage-baseline
-        if: matrix.node-version == 24
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -154,7 +148,7 @@ jobs:
         # fails the job when there is nothing to download: a missing baseline is
         # a broken gate, and the step that notices should be this one rather
         # than a green tick with a warning buried in the log
-        if: matrix.node-version == 24 && steps.coverage-baseline.outputs.run-id != ''
+        if: steps.coverage-baseline.outputs.run-id != ''
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RUN_ID: ${{ steps.coverage-baseline.outputs.run-id }}
@@ -169,7 +163,6 @@ jobs:
         # "Fail on a coverage regression" step turns the outcome into the job's
         # result. `sasjs-release --help` says why the comparison is the gate.
         continue-on-error: true
-        if: matrix.node-version == 24
         env:
           COVERAGE_NOTE: ${{ steps.coverage-baseline.outputs.source }}
           COVERAGE_MISSING: ${{ steps.coverage-baseline.outputs.missing }}
@@ -183,7 +176,7 @@ jobs:
 
       - name: Report the coverage
         # one comment per pull request, edited in place on each push
-        if: matrix.node-version == 24 && hashFiles('coverage-comment.md') != ''
+        if: hashFiles('coverage-comment.md') != ''
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
@@ -201,7 +194,7 @@ jobs:
           fi
 
       - name: Fail on a coverage regression
-        if: matrix.node-version == 24 && steps.ratchet.outcome != 'success'
+        if: steps.ratchet.outcome != 'success'
         run: |
           echo "::error::The coverage ratchet did not pass - see the coverage comment."
           exit 1
