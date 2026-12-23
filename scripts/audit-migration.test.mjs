@@ -162,7 +162,7 @@ test('Windows audit job executes the migration suite without npm ci', () => {
   const workflow = readFileSync(resolve('.github/workflows/build-unit-tests.yml'), 'utf8')
   const windows = workflow.split(/^  windows-audit:\s*$/m)[1]
   assert.ok(windows, 'windows-audit job missing')
-  assert.match(windows, /node-version: \[22, 24\]/)
+  assert.match(windows, /node-version: \[24\]/)
   const runs = [...windows.matchAll(/^\s+run: (.+)$/gm)].map(match => match[1].trim())
   assert.deepEqual(runs, ['node scripts/audit-check.mjs', 'node --test scripts/audit-migration.test.mjs'])
 })

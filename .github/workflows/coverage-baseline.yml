@@ -36,7 +36,7 @@ jobs:
     with:
       # required: the toolchain the head summary is measured with has to match
       runs-on: ubuntu-22.04
-      node-version: 22
+      node-version: 24
       # the verified npm tarball, before anything installs
       pre-install-command: bash .github/scripts/pinned-npm.sh
       test-command: npx jest --silent --runInBand --ci --coverage
