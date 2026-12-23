@@ -14,7 +14,7 @@
   },
   "devDependencies": {
     "@sasjs/adapter": "4.19.4",
-    "@sasjs/cli": "4.20.9",
+    "@sasjs/cli": "10.12.1",
     "@sasjs/core": "5.3.1",
     "@sasjs/utils": "3.7.1",
     "typescript": "~5.9.3",
