@@ -21,6 +21,10 @@
     "vite": "npm:rolldown-vite@7.2.2"
   },
   "overrides": {
-    "vite": "npm:rolldown-vite@7.2.2"
+    "vite": "npm:rolldown-vite@7.2.2",
+    "axios": "1.23.0",
+    "jsdom": "27.4.0",
+    "parse5": "8.1.1",
+    "ws": "8.23.0"
   }
 }
