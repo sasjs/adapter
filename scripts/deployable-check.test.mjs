@@ -50,7 +50,7 @@ const webJs = (fetchPath) => `fetch("${fetchPath}")`
 const flatPack = (target, macro) => {
   const service = (name) => ({ name, type: 'service', code: b64(serviceCode(macro, name)) })
   const isViya = target === 'viya'
-  const web = isViya ? 'webv' : 'webv'
+  const web = 'webv'
   const scriptName = 'index-test.js'
   const members = [
     { name: 'services', members: [{ name: 'common', members: SERVICES.map(service) }, {
@@ -197,11 +197,29 @@ test('fails a pack with no services folder in either layout, and says so', () =>
 })
 
 test('decodes plain SAS text with spaces as written, not as base64', () => {
-  // The heuristic must not read a plain body as base64 when it has no encoding field.
+  // Stage a pack whose service bodies and web text carry NO encoding field and
+  // use plain text with spaces (plus base64-alphabet tokens that are not base64).
+  // decodeBody must pass them through untouched rather than base64-decoding them.
   const dir = tmp()
   try {
-    const pack = flatPack('4gl', 'ms_webout')
-    stage(dir, { packs: { '4gl': pack, viya: flatPack('viya', 'mv_webout') } })
+    const plainPack = backendPack('4gl', 'ms_webout')
+    const backend = plainPack.fileTree.members.find((m) => m.name === 'backend')
+    const common = backend.members.find((m) => m.name === 'services').members.find((m) => m.name === 'common')
+    for (const svc of common.members) {
+      assert.equal(svc.encoding, undefined)
+      assert.match(svc.code, /\s/)
+      // Add an unpadded base64-alphabet identifier line separated by spaces so
+      // any naive base64 check on parts or stripped text would corrupt the code.
+      svc.code = `* plain SAS comment with spaces abcdefghijkl;\n${svc.code}`
+    }
+    const webv = backend.members.find((m) => m.name === 'webv')
+    const plainHtml = entryHtml(`/StoredProgram?_FILE=${APPLOC}/webv/index-test.js`)
+    const plainJs = webJs(`/StoredProgram?_FILE=${APPLOC}/webv/config.json`)
+    webv.members.find((m) => m.name === 'index-test.js').code = plainJs
+    delete webv.members.find((m) => m.name === 'index-test.js').encoding
+    backend.members.find((m) => m.name === 'adapter-tests-pr-1008.html').code = plainHtml
+    delete backend.members.find((m) => m.name === 'adapter-tests-pr-1008.html').encoding
+    stage(dir, { packs: { '4gl': plainPack, viya: viyaTenPack('mv_webout') } })
     const r = runCheck(dir)
     assert.equal(r.status, 0, r.stderr || r.stdout)
   } finally { rmSync(dir, { recursive: true, force: true }) }
