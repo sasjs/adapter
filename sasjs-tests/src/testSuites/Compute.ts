@@ -127,7 +127,8 @@ export const computeTests = (adapter: SASjs, appLoc: string): TestSuite => ({
       assertion: (res: any) => {
         return (
           res?.name === 'ComputeJobExecutionError' &&
-          res?.job?.state === 'failed' &&
+          // Viya reports a failed compute job as error; the emulated estate uses failed.
+          (res?.job?.state === 'failed' || res?.job?.state === 'error') &&
           /(?:^|\n)[ \t]*\d+[ \t]+%abort;\r?\nERROR: The %ABORT statement is not valid in open code\.(?:\r?\n|$)/.test(
             res.log
           )
