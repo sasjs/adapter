@@ -1,5 +1,6 @@
 import type { Logger } from '@sasjs/utils/logger'
 import { isNode } from './isNode'
+import { inspect } from '../platform'
 
 /**
  * The logger a host attaches to `process`, or the console when there is none.
@@ -28,9 +29,7 @@ export const getCwd = (): string => (isNode() ? process.cwd() : '.')
  */
 export const inspectValue = (value: unknown, colors: boolean): string => {
   if (isNode()) {
-    const { inspect } = require('util')
-
-    return inspect(value, { colors })
+    return inspect(value, colors)
   }
 
   return typeof value === 'string' ? value : JSON.stringify(value, null, 2)

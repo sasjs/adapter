@@ -1,4 +1,4 @@
-import NodeFormData from 'form-data'
+import type { NodeFormData } from '../platform'
 import { convertToCSV, isFormatsTable } from '../utils/convertToCsv'
 import { splitChunks } from '../utils/splitChunks'
 

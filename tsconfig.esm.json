@@ -1,0 +1,21 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "target": "ES2020",
+    "module": "ES2022",
+    "moduleResolution": "bundler",
+    "outDir": "./build/esm",
+    "declaration": false,
+    "sourceMap": false,
+    "inlineSources": false,
+    "skipLibCheck": true
+  },
+  "include": ["src"],
+  "exclude": [
+    "node_modules",
+    "src/**/spec/**",
+    "src/**/*.spec.ts",
+    "src/test/**",
+    "src/**/__mocks__/**"
+  ]
+}

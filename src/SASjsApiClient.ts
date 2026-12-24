@@ -1,5 +1,5 @@
 import { AuthConfig } from './auth/AuthConfig'
-import NodeFormData from 'form-data'
+import { createNodeFormData, createReadStream } from './platform'
 import { MacroVar, ServerType, ServicePackSASjs } from '@sasjs/utils/types'
 import { prefixMessage } from '@sasjs/utils/error'
 import { ExecutionQuery, Job, PollOptions } from './types'
@@ -127,11 +127,10 @@ export class SASjsApiClient {
       throw new Error(`Method 'deployZipFile' can only be used by Node.`)
     }
 
-    const { createReadStream } = require('@sasjs/utils/file')
     const access_token = await this.getAccessTokenForRequest(authConfig)
 
     const file = await createReadStream(zipFilePath)
-    const formData = new NodeFormData()
+    const formData = createNodeFormData()
     formData.append('file', file)
 
     const contentType = `multipart/form-data; boundary=${formData.getBoundary()}`

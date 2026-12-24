@@ -1,5 +1,3 @@
-import { isNode } from './'
-import NodeFormData from 'form-data'
+import { createFormData, type NodeFormData } from '../platform'
 
-export const getFormData = (): NodeFormData | FormData =>
-  isNode() ? new NodeFormData() : new FormData()
+export const getFormData = (): NodeFormData | FormData => createFormData()

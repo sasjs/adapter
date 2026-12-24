@@ -1,6 +1,6 @@
 import type * as https from 'https'
 import { ServerType } from '@sasjs/utils/types'
-import NodeFormData from 'form-data'
+import { createNodeFormData, type NodeFormData } from '../platform'
 import { ErrorResponse } from '../types/errors'
 import { convertToCSV, isRelativePath } from '../utils'
 import { BaseJobExecutor } from './JobExecutor'
@@ -50,7 +50,7 @@ export class Sas9JobExecutor extends BaseJobExecutor {
       ...this.getRequestParams(config)
     }
 
-    let formData = new NodeFormData()
+    let formData = createNodeFormData()
 
     if (data) {
       try {
