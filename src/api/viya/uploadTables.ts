@@ -35,7 +35,15 @@ export async function uploadTables(
         throw prefixMessage(err, 'Error while uploading file. ')
       })
 
-    uploadedFiles.push({ tableName, file: uploadResponse.result })
+    const file = uploadResponse?.result
+
+    if (!file?.id) {
+      throw new Error(
+        `File upload did not return an id for table '${tableName}'.`
+      )
+    }
+
+    uploadedFiles.push({ tableName, file })
   }
   return uploadedFiles
 }
