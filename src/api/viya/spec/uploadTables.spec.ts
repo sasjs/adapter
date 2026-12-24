@@ -14,7 +14,7 @@ describe('uploadTables', () => {
 
     const files = await uploadTables(requestClient, data, 't0k3n')
 
-    expect(files).toEqual([{ tableName: 'foo', file: 'test-file' }])
+    expect(files).toEqual([{ tableName: 'foo', file: { id: 'test-file' } }])
     expect(requestClient.uploadFile).toHaveBeenCalledTimes(1)
     expect(requestClient.uploadFile).toHaveBeenCalledWith(
       '/files/files#rawUpload',
@@ -32,10 +32,25 @@ describe('uploadTables', () => {
     const files = await uploadTables(requestClient, data, 't0k3n')
 
     expect(files).toEqual([
-      { tableName: 'tablewith2cols2rows', file: 'test-file' }
+      { tableName: 'tablewith2cols2rows', file: { id: 'test-file' } }
     ])
     expect(requestClient.uploadFile).toHaveBeenCalledTimes(1)
   })
+
+  it.each([undefined, {}, { result: '' }, { result: {} }])(
+    'should throw an error when the upload response has no file id (%p)',
+    async (uploadResponse) => {
+      jest.spyOn(requestClient, 'uploadFile').mockResolvedValue(uploadResponse)
+
+      const error = await uploadTables(requestClient, { foo: 'bar' }).catch(
+        (e: any) => e
+      )
+
+      expect(error.message).toContain(
+        "File upload did not return an id for table 'foo'."
+      )
+    }
+  )
 
   it('should throw an error when the CSV exceeds the maximum length', async () => {
     const data = { foo: 'bar' }
@@ -76,6 +91,6 @@ const setupMocks = () => {
   jest
     .spyOn(requestClient, 'uploadFile')
     .mockImplementation(() =>
-      Promise.resolve({ result: 'test-file', etag: '' })
+      Promise.resolve({ result: { id: 'test-file' }, etag: '' })
     )
 }

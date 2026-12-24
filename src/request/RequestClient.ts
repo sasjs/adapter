@@ -394,28 +394,62 @@ export class RequestClient implements HttpClient {
         this.fileUploadCsrfToken.value
     }
 
-    try {
-      const response = await this.httpClient.post(url, content, {
+    return this.httpClient
+      .post(url, content, {
         headers,
         transformRequest: (requestBody) => requestBody
       })
+      .then((response) => {
+        throwIfError(response)
 
-      return {
-        result: response.data,
-        etag: response.headers['etag'] as string
-      }
-    } catch (e: any) {
-      const response = e.response as AxiosResponse
-      if (response?.status === 403 || response?.status === 449) {
-        this.parseAndSetFileUploadCsrfToken(response)
-
-        if (this.fileUploadCsrfToken) {
-          return this.uploadFile(url, content, accessToken)
+        if (response.status < 200 || response.status >= 300) {
+          throw markResponseReceived(
+            new Error(`File upload failed with status ${response.status}.`),
+            true
+          )
         }
+
+        return {
+          result: response.data,
+          etag: response.headers['etag'] as string
+        }
+      })
+      .catch(async (e: any) => {
+        const response = e.response as AxiosResponse | undefined
+
+        if (response?.status === 403 || response?.status === 449) {
+          this.parseAndSetFileUploadCsrfToken(response)
+
+          const token = this.fileUploadCsrfToken
+          const sentToken = token?.headerName
+            ? headers[token.headerName]
+            : undefined
+
+          if (token?.headerName && token.value && token.value !== sentToken) {
+            return await this.uploadFile(url, content, accessToken)
+          }
+
+          throw markResponseReceived(e, true)
+        }
+
+        if (
+          response ||
+          e?.isAxiosError ||
+          e instanceof LoginRequiredError ||
+          e instanceof AuthorizeError ||
+          e instanceof InvalidSASjsCsrfError
+        ) {
+          const result = await this.handleError(e, () =>
+            this.uploadFile(url, content, accessToken)
+          )
+
+          if (result === undefined) throw markResponseReceived(e, true)
+
+          return result
+        }
+
         throw e
-      }
-      throw e
-    }
+      })
   }
 
   public authorize = async (response: string) => {
