@@ -116,17 +116,28 @@ const browserConfig = {
   },
   resolve: {
     extensions: ['.ts', '.js'],
-    // Node builtins the source references only inside node-guarded code. These
-    // have no package of their own in the tree, so a `false` fallback is enough.
-    fallback: { https: false, fs: false, readline: false, path: false },
-    // `util` needs an alias rather than a fallback: webpack only consults the
-    // fallback when a request does not resolve, and the util npm package is
-    // installed (a dependency of the toolchain), so a bare require resolves to
-    // that polyfill - 28 KiB of Node's own util source carried into the bundle
-    // for a call a browser never makes. The only requester is
-    // host.inspectValue, behind isNode(). '@sasjs/utils/file' is aliased for
-    // the same reason.
-    alias: { '@sasjs/utils/file': false, util: false }
+    // Node builtins and Node-only packages the platform module imports in Node.
+    // They only run behind isNode() guards, so each maps to a tiny browser
+    // stand-in rather than a polyfill tree. `fs` and `readline` have no shim
+    // because no browser-reachable code names them.
+    fallback: { fs: false, readline: false },
+    alias: {
+      '@sasjs/utils/file': path.resolve(
+        __dirname,
+        'browser-shims',
+        'utils-file.js'
+      ),
+      'axios-cookiejar-support': path.resolve(
+        __dirname,
+        'browser-shims',
+        'axios-cookiejar-support.js'
+      ),
+      'form-data': path.resolve(__dirname, 'browser-shims', 'form-data.js'),
+      https: path.resolve(__dirname, 'browser-shims', 'https.js'),
+      path: path.resolve(__dirname, 'browser-shims', 'path.js'),
+      'tough-cookie': path.resolve(__dirname, 'browser-shims', 'tough-cookie.js'),
+      util: path.resolve(__dirname, 'browser-shims', 'util.js')
+    }
   },
   plugins: [...defaultPlugins, new NoDynamicCodeEvaluation()]
 }

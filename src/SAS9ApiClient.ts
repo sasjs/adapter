@@ -1,6 +1,6 @@
 import type * as https from 'https'
 import { generateTimestamp } from '@sasjs/utils/time'
-import NodeFormData from 'form-data'
+import { createNodeFormData, type NodeFormData } from './platform'
 import { Sas9RequestClient } from './request/Sas9RequestClient'
 import { isUrl } from './utils'
 
@@ -89,7 +89,7 @@ export class SAS9ApiClient {
 }
 
 const generateFileUploadForm = (data: any): NodeFormData => {
-  const formData = new NodeFormData()
+  const formData = createNodeFormData()
   const filename = `sasjs-execute-sas9-${generateTimestamp('')}.sas`
   formData.append(filename, data, {
     filename,

@@ -1,5 +1,5 @@
 import { AuthConfig } from '../auth/AuthConfig'
-import NodeFormData from 'form-data'
+import { getFormDataContentType, type NodeFormData } from '../platform'
 import { ExtraResponseAttributes, ServerType } from '@sasjs/utils/types'
 import {
   ErrorResponse,
@@ -192,12 +192,7 @@ export class WebJobExecutor extends BaseJobExecutor {
     }
 
     /* The NodeFormData object does not set the request header - so, set it */
-    const contentType =
-      formData instanceof NodeFormData && typeof FormData === 'undefined'
-        ? `multipart/form-data; boundary=${
-            formData.getHeaders()['content-type']
-          }`
-        : 'multipart/form-data'
+    const contentType = getFormDataContentType(formData)
 
     const accessToken =
       clientCredentials && authConfig

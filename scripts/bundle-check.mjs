@@ -87,6 +87,21 @@ const POLYFILL_SIGNATURES = [
  */
 const FORBIDDEN_SPECIFIERS = [/^@sasjs\/utils$/, /^@sasjs\/utils\/fs(\/|$)/]
 
+/**
+ * Bare specifiers the browser ESM build must never carry. Everything
+ * Node-only lives behind the platform module, which is replaced by
+ * browser-shims/platform.browser.mjs in esm-browser/, so a match here means a
+ * direct import slipped into shared source or the platform swap did not run.
+ */
+const BROWSER_ESM_FORBIDDEN = [
+  /^@sasjs\/utils$/,
+  /^@sasjs\/utils\/(file|fs)(\/|$)/,
+  /^axios-cookiejar-support$/,
+  /^form-data$/,
+  /^tough-cookie$/,
+  /^(node:)?(child_process|crypto|fs|http|https|net|os|path|readline|stream|tls|util|zlib)$/
+]
+
 /** The browser bundles, wherever the build has put them: dist/ after publishInit, build/dist/ before. */
 const bundlePaths = () => {
   const candidates = [
@@ -96,6 +111,27 @@ const bundlePaths = () => {
     join(repoRoot, 'build', 'dist', 'minified_sas9.js')
   ]
   return candidates.filter((path) => existsSync(path))
+}
+
+/** The browser ESM tree, wherever the build has put it: esm-browser/ after publishInit, build/esm-browser/ before. */
+const browserEsmFiles = () => {
+  const roots = [
+    join(repoRoot, 'esm-browser'),
+    join(repoRoot, 'build', 'esm-browser')
+  ]
+  const root = roots.find((dir) => existsSync(dir))
+  if (!root) return []
+
+  const files = []
+  const visit = (dir) => {
+    for (const entry of readdirSync(dir)) {
+      const full = join(dir, entry)
+      if (statSync(full).isDirectory()) visit(full)
+      else if (entry.endsWith('.mjs')) files.push(full)
+    }
+  }
+  visit(root)
+  return files
 }
 
 /** Every source file the browser build can reach, specs and fixtures aside. */
@@ -153,6 +189,29 @@ for (const path of bundles) {
   }
 }
 
+const esmFiles = sourceOnly ? [] : browserEsmFiles()
+if (!sourceOnly && !esmFiles.length) {
+  console.error(
+    'no browser ESM output found - run `npm run build` (or `npm run package:lib`) before this check'
+  )
+  process.exit(1)
+}
+
+for (const path of esmFiles) {
+  const lines = readFileSync(path, 'utf8').split('\n')
+  lines.forEach((line, index) => {
+    for (const specifier of importSpecifiers(line)) {
+      if (BROWSER_ESM_FORBIDDEN.some((pattern) => pattern.test(specifier))) {
+        offences.push({
+          what: `${relative(repoRoot, path)}:${index + 1}`,
+          why: 'browser ESM build imports a Node-only module',
+          hits: [`${specifier} - keep it behind the platform module`]
+        })
+      }
+    }
+  })
+}
+
 /**
  * Dynamic code evaluation must not reach the bundle. The one place it appeared was
  * webpack's global helper, whose last resort is `new Function('return this')()` - the
@@ -200,13 +259,14 @@ if (sourceOnly) {
   console.log(
     `browser bundles checked: ${bundles.map((p) => relative(repoRoot, p)).join(', ')}`
   )
+  console.log(`browser ESM modules checked: ${esmFiles.length}`)
 }
 console.log(`source files checked: ${files.length}`)
 if (!offences.length) {
   console.log(
     sourceOnly
       ? 'no barrel import on the browser bundle path'
-      : 'no Node polyfill tree, and no barrel import, on the browser bundle path'
+      : 'no Node polyfill tree, no Node-only ESM import, and no barrel import, on the browser bundle path'
   )
   process.exit(0)
 }
@@ -214,7 +274,7 @@ if (!offences.length) {
 console.error(
   sourceOnly
     ? '\nbrowser-reachable source would put the Node polyfill tree in the bundle:'
-    : '\nthe browser bundle would carry the Node polyfill tree:'
+    : '\nthe browser build would carry the Node polyfill tree or a Node-only module:'
 )
 for (const offence of offences) {
   console.error(`  ${offence.what}  - ${offence.why}`)

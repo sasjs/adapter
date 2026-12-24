@@ -1,5 +1,5 @@
 import { SasAuthResponse, ServerType } from '@sasjs/utils/types'
-import NodeFormData from 'form-data'
+import { createNodeFormData } from '../platform'
 import { RequestClient } from '../request/RequestClient'
 import { isNode } from '../utils'
 import { tokenRequestErrorMessage } from './getTokenRequestErrorPrefix'
@@ -32,7 +32,7 @@ export async function refreshTokensForViya(
     Authorization: 'Basic ' + token
   }
 
-  const formData = new NodeFormData()
+  const formData = createNodeFormData()
   formData.append('grant_type', 'refresh_token')
   formData.append('refresh_token', refreshToken)
 

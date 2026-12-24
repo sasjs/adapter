@@ -1,6 +1,6 @@
 import * as SASjsModule from '@sasjs/adapter'
 const SASjsImport = (SASjsModule as any).default || SASjsModule
-const SASjs = SASjsImport.default
+const SASjs = SASjsImport.default || SASjsImport
 
 import { appContext } from './core/AppContext'
 import { type ConfigWithCredentials, loadConfig } from './config/loader'

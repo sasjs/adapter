@@ -7,6 +7,8 @@ import { JobStatePollError } from '../../types/errors'
 import { Link, WriteStream, SessionState, JobSessionManager } from '../../types'
 import { delay, isNode } from '../../utils'
 import { getLogger } from '../../utils/host'
+import { getFileStream } from './getFileStream'
+import { saveLog } from './saveLog'
 
 /**
  * How a caller's server reports the state of a job.
@@ -148,8 +150,6 @@ export async function pollJobState(
 
   let logFileStream
   if (streamLog && isNode()) {
-    const { getFileStream } = require('./getFileStream')
-
     logFileStream = await getFileStream(postedJob, pollOptions.logFolderPath)
   }
 
@@ -369,8 +369,7 @@ export const doPoll = async (
 
       const endLogLine = job.logStatistics?.lineCount ?? 1000000
 
-      const { saveLog } = isNode() ? require('./saveLog') : { saveLog: null }
-      if (saveLog) {
+      if (isNode()) {
         await saveLog(
           postedJob,
           requestClient,

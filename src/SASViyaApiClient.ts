@@ -1,6 +1,6 @@
 import { isRelativePath, isUri, isUrl } from './utils'
 import { joinFolderPath, normaliseFolderPath } from './utils/joinFolderPath'
-import NodeFormData from 'form-data'
+import { createFormData } from './platform'
 import { isNode } from './utils/isNode'
 import {
   Job,
@@ -584,7 +584,7 @@ export class SASViyaApiClient {
       'Content-Disposition': `filename="${fileName}";`
     }
 
-    const formData: any = isNode() ? new NodeFormData() : new FormData()
+    const formData: any = createFormData()
     if (!isNode()) {
       const bytes =
         typeof contentBuffer === 'string'

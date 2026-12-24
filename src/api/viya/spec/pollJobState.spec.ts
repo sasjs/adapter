@@ -18,6 +18,9 @@ import { WriteStream } from 'fs'
 import { SessionManager } from '../../../SessionManager'
 import { JobStatePollError } from '../../../types'
 
+jest.mock('../saveLog')
+jest.mock('../getFileStream')
+
 const baseUrl = 'http://localhost'
 const requestClient = new (<jest.Mock<RequestClient>>RequestClient)()
 const sessionManager = new (<jest.Mock<SessionManager>>SessionManager)()
@@ -683,8 +686,6 @@ const setupMocks = () => {
   jest.restoreAllMocks()
   jest.mock('../../../request/RequestClient')
   jest.mock('../../../auth/getTokens')
-  jest.mock('../saveLog')
-  jest.mock('../getFileStream')
   jest.mock('../../../utils/isNode')
 
   jest

@@ -6,6 +6,7 @@ import {
   AxiosResponse
 } from 'axios'
 import type * as https from 'https'
+import { createHttpsAgent } from '../platform'
 import { CsrfToken } from '..'
 import { isAuthorizeFormRequired, isLogInRequired } from '../auth'
 import {
@@ -909,7 +910,7 @@ ${resHeaders}${parsedResBody ? `\n\n${parsedResBody}` : ''}
     // Node only: a browser has no https module, and axios uses XHR there.
     const httpsAgent =
       isNode() && httpsAgentOptions
-        ? new (require('https').Agent)(httpsAgentOptions)
+        ? createHttpsAgent(httpsAgentOptions)
         : undefined
 
     this.httpClient = createAxiosInstance(baseUrl, httpsAgent)

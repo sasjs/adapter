@@ -20,7 +20,15 @@
 import { execFileSync } from 'node:child_process'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { mkdtempSync, readdirSync, rmSync } from 'node:fs'
+import {
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..')
@@ -87,6 +95,112 @@ for (const entry of [join(packageRoot, 'node'), packageRoot]) {
         .join('\n')
     })
   }
+}
+
+/**
+ * The package entry is only half the contract: the exports map names ESM and
+ * browser files that the CJS entry never requires, so an allowlist missing
+ * those directories would pass the check above and break `import` consumers.
+ * Resolve the packed package by name through its exports map the way a
+ * consumer does, with node_modules linked from this repo (ESM ignores
+ * NODE_PATH).
+ */
+try {
+  symlinkSync(join(repoRoot, 'node_modules'), join(work, 'node_modules'), 'dir')
+  const consumer = join(work, 'consumer')
+  const adapter = join(consumer, 'node_modules', '@sasjs', 'adapter')
+  mkdirSync(join(consumer, 'node_modules', '@sasjs'), { recursive: true })
+  cpSync(packageRoot, adapter, { recursive: true })
+  writeFileSync(
+    join(consumer, 'package.json'),
+    JSON.stringify({ name: 'adapter-pack-load-consumer', private: true })
+  )
+
+  const checks = [
+    {
+      label: 'require',
+      file: 'check.cjs',
+      args: [],
+      source: `const assert = require('node:assert/strict')
+const path = require('node:path')
+assert.equal(path.basename(require.resolve('@sasjs/adapter')), 'index.js')
+const root = require('@sasjs/adapter')
+assert.equal(typeof root.default, 'function')
+assert.equal(require('@sasjs/adapter/node').default, root.default)
+assert.equal(require('@sasjs/adapter/sasjs').default, root.default)
+assert.equal(typeof require('@sasjs/adapter/viya').SASViyaApiClient, 'function')
+assert.equal(typeof require('@sasjs/adapter/sas9').SAS9ApiClient, 'function')
+assert.equal(typeof require('@sasjs/adapter/job-execution').WebJobExecutor, 'function')
+assert.equal(typeof require('@sasjs/adapter/apiBasePath').apiBasePrefix, 'function')
+assert.equal(typeof require('@sasjs/adapter/request/RequestClient').RequestClient, 'function')
+require('@sasjs/adapter/package.json')
+`
+    },
+    {
+      label: 'import',
+      file: 'check.mjs',
+      args: [],
+      source: `import assert from 'node:assert/strict'
+import SASjs, { SASViyaApiClient, SAS9ApiClient } from '@sasjs/adapter'
+import SASjsEntry from '@sasjs/adapter/sasjs'
+import { SASViyaApiClient as ViyaEntry } from '@sasjs/adapter/viya'
+import { SAS9ApiClient as Sas9Entry } from '@sasjs/adapter/sas9'
+import { apiBasePrefix } from '@sasjs/adapter/apiBasePath'
+import { RequestClient } from '@sasjs/adapter/request/RequestClient'
+assert.equal(typeof SASjs, 'function')
+assert.equal(SASjs, SASjsEntry)
+assert.equal(SASViyaApiClient, ViyaEntry)
+assert.equal(SAS9ApiClient, Sas9Entry)
+assert.equal(typeof RequestClient, 'function')
+assert.equal(apiBasePrefix('/api/'), '/api')
+assert.ok(import.meta.resolve('@sasjs/adapter').endsWith('/esm/index.mjs'))
+`
+    },
+    {
+      label: 'browser import',
+      file: 'browser-check.mjs',
+      args: ['--conditions=browser'],
+      source: `import assert from 'node:assert/strict'
+import SASjs from '@sasjs/adapter'
+import { SAS9ApiClient } from '@sasjs/adapter/sas9'
+import { apiBasePrefix } from '@sasjs/adapter/apiBasePath'
+assert.equal(typeof SASjs, 'function')
+assert.equal(typeof SAS9ApiClient, 'function')
+assert.equal(apiBasePrefix('/api/'), '/api')
+assert.ok(import.meta.resolve('@sasjs/adapter').endsWith('/esm-browser/index.mjs'))
+`
+    }
+  ]
+
+  for (const check of checks) {
+    const file = join(consumer, check.file)
+    writeFileSync(file, check.source)
+    try {
+      execFileSync(process.execPath, [...check.args, file], {
+        cwd: consumer,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe']
+      })
+    } catch (error) {
+      failures.push({
+        entry: `packed ${check.label} entry`,
+        output: String(error.stderr || error.message)
+          .trim()
+          .split('\n')
+          .slice(0, 6)
+          .join('\n')
+      })
+    }
+  }
+} catch (error) {
+  failures.push({
+    entry: 'packed exports check setup',
+    output: String(error.stderr || error.message)
+      .trim()
+      .split('\n')
+      .slice(0, 6)
+      .join('\n')
+  })
 }
 
 rmSync(work, { recursive: true, force: true })

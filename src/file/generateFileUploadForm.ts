@@ -1,4 +1,4 @@
-import NodeFormData from 'form-data'
+import type { NodeFormData } from '../platform'
 import { convertToCSV } from '../utils/convertToCsv'
 import { isNode } from '../utils'
 

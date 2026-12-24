@@ -1,7 +1,6 @@
 import type * as https from 'https'
 import { AxiosInstance, AxiosRequestConfig } from 'axios'
-import { wrapper } from 'axios-cookiejar-support'
-import * as tough from 'tough-cookie'
+import { attachCookieJar, createCookieJar, type CookieJar } from '../platform'
 import { prefixMessage } from '@sasjs/utils/error'
 import { RequestClient, throwIfError } from './RequestClient'
 import { JobExecutionError, UnsafeRedirectError } from '../types/errors'
@@ -32,10 +31,8 @@ const warnDeprecatedSas9Login = () => {
  * `defaults` as a separate shape, so the property is named here rather than
  * relied on through the package's module augmentation.
  */
-const jarredDefaults = (
-  client: AxiosInstance
-): AxiosInstance['defaults'] & { jar?: tough.CookieJar } =>
-  client.defaults as AxiosInstance['defaults'] & { jar?: tough.CookieJar }
+const jarredDefaults = (client: AxiosInstance): { jar?: CookieJar } =>
+  client.defaults as unknown as { jar?: CookieJar }
 
 export class Sas9RequestClient extends RequestClient {
   constructor(baseUrl: string, httpsAgentOptions?: https.AgentOptions) {
@@ -44,11 +41,10 @@ export class Sas9RequestClient extends RequestClient {
     this.httpClient.defaults.validateStatus = (status) =>
       status >= 200 && status < 303
 
-    if (wrapper) {
+    if (attachCookieJar(this.httpClient)) {
       // the published signature is a union over axios's two declaration files,
       // which TypeScript resolves as distinct types here; the call is unchanged
-      ;(wrapper as (client: AxiosInstance) => AxiosInstance)(this.httpClient)
-      jarredDefaults(this.httpClient).jar = new tough.CookieJar()
+      jarredDefaults(this.httpClient).jar = createCookieJar()
     }
   }
 
