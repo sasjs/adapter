@@ -1277,6 +1277,18 @@ export default class SASjs {
       apiBasePath
     )
 
+    this.setupPlatformClients(this.requestClient!, apiBasePath)
+  }
+
+  /**
+   * Builds the platform-specific API clients and job executors for the
+   * configured server type. Kept separate from setupConfiguration so a
+   * platform facade can supply its own set without touching the shared setup.
+   */
+  protected setupPlatformClients(
+    requestClient: RequestClient,
+    apiBasePath: string
+  ) {
     if (this.sasjsConfig.serverType === ServerType.SasViya) {
       if (this.sasViyaApiClient) {
         this.sasViyaApiClient!.setConfig(
@@ -1288,7 +1300,7 @@ export default class SASjs {
           this.sasjsConfig.serverUrl,
           this.sasjsConfig.appLoc,
           this.sasjsConfig.contextName,
-          this.requestClient
+          requestClient
         )
       }
 
@@ -1310,7 +1322,7 @@ export default class SASjs {
     if (this.sasjsConfig.serverType === ServerType.Sasjs) {
       if (!this.sasJSApiClient || this.sasJSApiBasePath !== apiBasePath) {
         this.sasJSApiClient = new SASjsApiClient(
-          this.requestClient,
+          requestClient,
           apiBasePath
         )
         this.sasJSApiBasePath = apiBasePath
@@ -1321,28 +1333,28 @@ export default class SASjs {
       this.sasjsConfig.serverUrl,
       this.sasjsConfig.serverType!,
       this.jobsPath,
-      this.requestClient
+      requestClient
     )
 
     this.webJobExecutor = new WebJobExecutor(
       this.sasjsConfig.serverUrl,
       this.sasjsConfig.serverType!,
       this.jobsPath,
-      this.requestClient,
+      requestClient,
       this.sasViyaApiClient!
     )
 
     this.sasjsJobExecutor = new SasjsJobExecutor(
       this.sasjsConfig.serverUrl,
       this.jobsPath,
-      this.requestClient
+      requestClient
     )
 
     this.sas9JobExecutor = new Sas9JobExecutor(
       this.sasjsConfig.serverUrl,
       this.sasjsConfig.serverType!,
       this.jobsPath,
-      this.requestClient,
+      requestClient,
       this.sasjsConfig.httpsAgentOptions
     )
 
