@@ -239,7 +239,7 @@
     "is-unicode-supported": "npm:@socketregistry/is-unicode-supported@1.0.5",
     "isarray": "npm:@socketregistry/isarray@1.0.8",
     "jsdom": "27.4.0",
-    "minimatch": "11.0.10",
+    "minimatch": "11.0.25",
     "object-assign": "npm:@socketregistry/object-assign@1.0.5",
     "parse5": "8.1.1",
     "path-parse": "npm:@socketregistry/path-parse@1.0.8",
