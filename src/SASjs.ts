@@ -83,21 +83,21 @@ const defaultConfig: SASjsConfig = {
  *
  */
 export default class SASjs {
-  private sasjsConfig: SASjsConfig = new SASjsConfig()
-  private jobsPath: string = ''
-  private sasViyaApiClient: SASViyaApiClient | null = null
-  private sas9ApiClient: SAS9ApiClient | null = null
-  private sasJSApiClient: SASjsApiClient | null = null
+  protected sasjsConfig: SASjsConfig = new SASjsConfig()
+  protected jobsPath: string = ''
+  protected sasViyaApiClient: SASViyaApiClient | null = null
+  protected sas9ApiClient: SAS9ApiClient | null = null
+  protected sasJSApiClient: SASjsApiClient | null = null
   /** The mount the cached client was built for, so a change rebuilds it. */
-  private sasJSApiBasePath: string | null = null
-  private fileUploader: FileUploader | null = null
-  private authManager: AuthManager | null = null
-  private requestClient: RequestClient | null = null
-  private webJobExecutor: JobExecutor | null = null
-  private sasjsJobExecutor: JobExecutor | null = null
-  private computeJobExecutor: JobExecutor | null = null
-  private jesJobExecutor: JobExecutor | null = null
-  private sas9JobExecutor: JobExecutor | null = null
+  protected sasJSApiBasePath: string | null = null
+  protected fileUploader: FileUploader | null = null
+  protected authManager: AuthManager | null = null
+  protected requestClient: RequestClient | null = null
+  protected webJobExecutor: JobExecutor | null = null
+  protected sasjsJobExecutor: JobExecutor | null = null
+  protected computeJobExecutor: JobExecutor | null = null
+  protected jesJobExecutor: JobExecutor | null = null
+  protected sas9JobExecutor: JobExecutor | null = null
   constructor(config?: Partial<SASjsConfig>) {
     this.sasjsConfig = {
       ...defaultConfig,
