@@ -10,7 +10,7 @@ import { generateFileUploadForm } from '../file/generateFileUploadForm'
 import { generateTableUploadForm } from '../file/generateTableUploadForm'
 import { RequestClient } from '../request/RequestClient'
 import { getTokens } from '../auth/getTokens'
-import { SASViyaApiClient } from '../SASViyaApiClient'
+import type { SASViyaApiClient } from '../SASViyaApiClient'
 import {
   isRelativePath,
   parseSasViyaDebugResponse,
@@ -35,7 +35,7 @@ export class WebJobExecutor extends BaseJobExecutor {
     serverType: ServerType,
     private jobsPath: string,
     private requestClient: RequestClient,
-    private sasViyaApiClient: SASViyaApiClient
+    private sasViyaApiClient?: SASViyaApiClient
   ) {
     super(serverUrl, serverType)
   }
