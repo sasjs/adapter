@@ -1321,10 +1321,7 @@ export default class SASjs {
 
     if (this.sasjsConfig.serverType === ServerType.Sasjs) {
       if (!this.sasJSApiClient || this.sasJSApiBasePath !== apiBasePath) {
-        this.sasJSApiClient = new SASjsApiClient(
-          requestClient,
-          apiBasePath
-        )
+        this.sasJSApiClient = new SASjsApiClient(requestClient, apiBasePath)
         this.sasJSApiBasePath = apiBasePath
       }
     }
