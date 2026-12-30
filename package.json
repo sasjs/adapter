@@ -4,7 +4,7 @@
   "homepage": "https://adapter.sasjs.io",
   "scripts": {
     "nodeVersionMessage": "echo \u001b[33m make sure you are running node lts version \u001b[0m",
-    "build": "npm run nodeVersionMessage && npx rimraf build node && npx tsc -p tsconfig.build.json && node createNodeEntry.js && npm run build:esm && npm run build:esm-browser && node scripts/bundle-check.mjs --source-only && webpack && node scripts/bundle-check.mjs && node scripts/exports-check.mjs",
+    "build": "npm run nodeVersionMessage && npx rimraf build node && npx tsc -p tsconfig.build.json && node createNodeEntry.js && npm run build:esm && npm run build:esm-browser && node scripts/bundle-check.mjs --source-only && webpack && node scripts/bundle-check.mjs && node scripts/exports-check.mjs && node scripts/facade-bundle-check.mjs",
     "build:esm": "npx tsc -p tsconfig.esm.json && node scripts/finalize-esm.mjs build/esm",
     "build:esm-browser": "npx tsc -p tsconfig.esm-browser.json && node scripts/finalize-esm.mjs build/esm-browser --browser",
     "package:lib": "npm run build && cp ./package.json ./README.md ./LICENSE ./DISCLOSURE build/ && cd build && npm pack",

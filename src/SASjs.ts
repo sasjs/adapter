@@ -22,7 +22,6 @@ import { RequestClient } from './request/RequestClient'
 import type { JobExecutor } from './job-execution/JobExecutor'
 import SASjsBase, { ExecuteScriptParams } from './SASjsBase'
 import {
-  ViyaContext,
   buildViyaClients,
   executeViyaScript,
   executeViyaRequest,
@@ -115,20 +114,6 @@ export default class SASjs extends SASjsBase {
     this.sasjsJobExecutor = sasjs.sasjsJobExecutor
   }
 
-  private viyaContext(): ViyaContext {
-    return {
-      sasjsConfig: this.sasjsConfig,
-      requestClient: this.requestClient,
-      sasViyaApiClient: this.sasViyaApiClient,
-      webJobExecutor: this.webJobExecutor,
-      computeJobExecutor: this.computeJobExecutor,
-      jesJobExecutor: this.jesJobExecutor,
-      createFolder: this.createFolder.bind(this),
-      createFile: this.createFile.bind(this),
-      createJobDefinition: this.createJobDefinition.bind(this)
-    }
-  }
-
   protected async resendPlatformWaitingRequests() {
     await this.webJobExecutor?.resendWaitingRequests()
     await this.computeJobExecutor?.resendWaitingRequests()
@@ -163,7 +148,13 @@ export default class SASjs extends SASjsBase {
     }
 
     if (this.sasjsConfig.serverType === ServerType.SasViya) {
-      return await executeViyaScript(this.viyaContext(), params)
+      return await executeViyaScript(
+        {
+          sasjsConfig: this.sasjsConfig,
+          sasViyaApiClient: this.sasViyaApiClient
+        },
+        params
+      )
     }
   }
 
@@ -697,7 +688,11 @@ export default class SASjs extends SASjsBase {
         )
       } else if (config.serverType === ServerType.SasViya) {
         return await executeViyaRequest(
-          this.viyaContext(),
+          {
+            webJobExecutor: this.webJobExecutor,
+            computeJobExecutor: this.computeJobExecutor,
+            jesJobExecutor: this.jesJobExecutor
+          },
           sasJob,
           data,
           config,
@@ -755,7 +750,14 @@ export default class SASjs extends SASjsBase {
   ) {
     this.isMethodSupported('deployServicePack', [ServerType.SasViya])
     await deployViyaServicePack(
-      this.viyaContext(),
+      {
+        sasjsConfig: this.sasjsConfig,
+        requestClient: this.requestClient,
+        sasViyaApiClient: this.sasViyaApiClient,
+        createFolder: this.createFolder.bind(this),
+        createFile: this.createFile.bind(this),
+        createJobDefinition: this.createJobDefinition.bind(this)
+      },
       serviceJson,
       appLoc,
       serverUrl,
@@ -830,7 +832,7 @@ export default class SASjs extends SASjsBase {
       )
 
     return await startViyaComputeJob(
-      this.viyaContext(),
+      { sasViyaApiClient: this.sasViyaApiClient },
       sasJob,
       data,
       config,

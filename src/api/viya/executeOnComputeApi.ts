@@ -2,12 +2,8 @@ import { AuthConfig } from '../../auth/AuthConfig'
 import { timestampToYYYYMMDDHHMMSS } from '@sasjs/utils/time'
 import { MacroVar, ServerType } from '@sasjs/utils/types'
 import { prefixMessage } from '@sasjs/utils/error'
-import {
-  PollOptions,
-  Job,
-  ComputeJobExecutionError,
-  NotFoundError
-} from '../..'
+import { PollOptions, Job } from '../../types'
+import { ComputeJobExecutionError, NotFoundError } from '../../types/errors'
 import { getTokens, OnTokensRefreshed } from '../../auth/getTokens'
 import { RequestClient } from '../../request/RequestClient'
 import { SessionManager } from '../../SessionManager'

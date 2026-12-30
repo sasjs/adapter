@@ -1,4 +1,4 @@
-import { CsrfToken } from '..'
+import { CsrfToken } from './CsrfToken'
 
 export interface HttpClient {
   get<T>(

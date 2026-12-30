@@ -7,7 +7,7 @@ import {
 } from 'axios'
 import type * as https from 'https'
 import { createHttpsAgent } from '../platform'
-import { CsrfToken } from '..'
+import { CsrfToken } from '../types/CsrfToken'
 import { isAuthorizeFormRequired, isLogInRequired } from '../auth'
 import {
   AuthorizeError,
