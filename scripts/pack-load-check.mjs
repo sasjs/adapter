@@ -128,8 +128,12 @@ const root = require('@sasjs/adapter')
 assert.equal(typeof root.default, 'function')
 assert.equal(require('@sasjs/adapter/node').default, root.default)
 assert.equal(require('@sasjs/adapter/sasjs').default, root.default)
+assert.equal(typeof require('@sasjs/adapter/viya').default, 'function')
 assert.equal(typeof require('@sasjs/adapter/viya').SASViyaApiClient, 'function')
+assert.equal(typeof require('@sasjs/adapter/sas9').default, 'function')
 assert.equal(typeof require('@sasjs/adapter/sas9').SAS9ApiClient, 'function')
+assert.equal(typeof require('@sasjs/adapter/server').default, 'function')
+assert.equal(typeof require('@sasjs/adapter/server').SASjsApiClient, 'function')
 assert.equal(typeof require('@sasjs/adapter/job-execution').WebJobExecutor, 'function')
 assert.equal(typeof require('@sasjs/adapter/apiBasePath').apiBasePrefix, 'function')
 assert.equal(typeof require('@sasjs/adapter/request/RequestClient').RequestClient, 'function')
@@ -143,14 +147,19 @@ require('@sasjs/adapter/package.json')
       source: `import assert from 'node:assert/strict'
 import SASjs, { SASViyaApiClient, SAS9ApiClient } from '@sasjs/adapter'
 import SASjsEntry from '@sasjs/adapter/sasjs'
-import { SASViyaApiClient as ViyaEntry } from '@sasjs/adapter/viya'
-import { SAS9ApiClient as Sas9Entry } from '@sasjs/adapter/sas9'
+import SASjsViya, { SASViyaApiClient as ViyaEntry } from '@sasjs/adapter/viya'
+import SASjsSas9, { SAS9ApiClient as Sas9Entry } from '@sasjs/adapter/sas9'
+import SASjsServer, { SASjsApiClient as ServerEntry } from '@sasjs/adapter/server'
 import { apiBasePrefix } from '@sasjs/adapter/apiBasePath'
 import { RequestClient } from '@sasjs/adapter/request/RequestClient'
 assert.equal(typeof SASjs, 'function')
+assert.equal(typeof SASjsViya, 'function')
+assert.equal(typeof SASjsSas9, 'function')
+assert.equal(typeof SASjsServer, 'function')
 assert.equal(SASjs, SASjsEntry)
 assert.equal(SASViyaApiClient, ViyaEntry)
 assert.equal(SAS9ApiClient, Sas9Entry)
+assert.equal(typeof ServerEntry, 'function')
 assert.equal(typeof RequestClient, 'function')
 assert.equal(apiBasePrefix('/api/'), '/api')
 assert.ok(import.meta.resolve('@sasjs/adapter').endsWith('/esm/index.mjs'))
@@ -162,9 +171,14 @@ assert.ok(import.meta.resolve('@sasjs/adapter').endsWith('/esm/index.mjs'))
       args: ['--conditions=browser'],
       source: `import assert from 'node:assert/strict'
 import SASjs from '@sasjs/adapter'
-import { SAS9ApiClient } from '@sasjs/adapter/sas9'
+import SASjsViya from '@sasjs/adapter/viya'
+import SASjsSas9, { SAS9ApiClient } from '@sasjs/adapter/sas9'
+import SASjsServer from '@sasjs/adapter/server'
 import { apiBasePrefix } from '@sasjs/adapter/apiBasePath'
 assert.equal(typeof SASjs, 'function')
+assert.equal(typeof SASjsViya, 'function')
+assert.equal(typeof SASjsSas9, 'function')
+assert.equal(typeof SASjsServer, 'function')
 assert.equal(typeof SAS9ApiClient, 'function')
 assert.equal(apiBasePrefix('/api/'), '/api')
 assert.ok(import.meta.resolve('@sasjs/adapter').endsWith('/esm-browser/index.mjs'))

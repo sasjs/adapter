@@ -1,1 +1,6 @@
+export * from '../types'
+export * from '../types/errors'
 export * from '../SASViyaApiClient'
+export type { OnTokensRefreshed } from '../auth/getTokens'
+export type { AuthConfig } from '../auth/AuthConfig'
+export { default, SASjsViya } from './SASjsViya'

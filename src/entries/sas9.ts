@@ -1,1 +1,5 @@
+export * from '../types'
+export * from '../types/errors'
 export * from '../SAS9ApiClient'
+export type { AuthConfig } from '../auth/AuthConfig'
+export { default, SASjsSas9 } from './SASjsSas9'

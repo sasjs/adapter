@@ -101,6 +101,13 @@
       "require": "./entries/sas9.js",
       "default": "./entries/sas9.js"
     },
+    "./server": {
+      "types": "./entries/server.d.ts",
+      "browser": "./esm-browser/entries/server.mjs",
+      "import": "./esm/entries/server.mjs",
+      "require": "./entries/server.js",
+      "default": "./entries/server.js"
+    },
     "./job-execution": {
       "types": "./job-execution/index.d.ts",
       "browser": "./esm-browser/job-execution/index.mjs",
@@ -194,6 +201,7 @@
     "/SAS9ApiClient.*",
     "/SASViyaApiClient.*",
     "/SASjs.*",
+    "/SASjsBase.*",
     "/SASjsApiClient.*",
     "/SessionManager.*",
     "/api/**",
