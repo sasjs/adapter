@@ -43,7 +43,7 @@ import {
  * SASjs is a JavaScript adapter for SAS.
  *
  */
-class SASjs extends SASjsBase {
+class SASjsImpl extends SASjsBase {
   protected createRequestClient(): RequestClient {
     return this.sasjsConfig.serverType === ServerType.Sasjs
       ? createSasjsRequestClient(this.sasjsConfig)
@@ -837,13 +837,13 @@ class SASjs extends SASjsBase {
 // The root constructor still uses the full synchronous implementation. Its
 // shared instance type lets a type-only root import describe any facade while
 // retaining protected hooks for downstream subclasses.
-type SASjsFacade = Pick<
-  InstanceType<typeof SASjs>,
-  keyof InstanceType<typeof SASjs>
+type SASjs = Pick<
+  InstanceType<typeof SASjsImpl>,
+  keyof InstanceType<typeof SASjsImpl>
 > &
   SASjsBase
-const SASjsFacade: {
-  new (config?: Partial<SASjsConfig>): SASjsFacade
-  readonly prototype: SASjsFacade
-} = SASjs
-export default SASjsFacade
+const SASjs: {
+  new (config?: Partial<SASjsConfig>): SASjs
+  readonly prototype: SASjs
+} = SASjsImpl
+export default SASjs

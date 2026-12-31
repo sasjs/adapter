@@ -5,7 +5,7 @@
     "module": "ES2022",
     "moduleResolution": "bundler",
     "outDir": "./build/esm",
-    "declaration": false,
+    "declaration": true,
     "sourceMap": false,
     "inlineSources": false,
     "skipLibCheck": true

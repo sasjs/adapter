@@ -48,9 +48,10 @@ try {
   }
   const source = `import type SASjs from '@sasjs/adapter'
 import type RootConstructor from '@sasjs/adapter'
-import SASjsSas9 from '@sasjs/adapter/sas9'
-import SASjsViya from '@sasjs/adapter/viya'
-import SASjsServer from '@sasjs/adapter/server'
+import type { HttpTransport as RootTransport, ExecuteScriptParams as RootExecuteParams } from '@sasjs/adapter'
+import SASjsSas9, { HttpTransport as Sas9Transport, ExecuteScriptParams as Sas9ExecuteParams } from '@sasjs/adapter/sas9'
+import SASjsViya, { HttpTransport as ViyaTransport, ExecuteScriptParams as ViyaExecuteParams } from '@sasjs/adapter/viya'
+import SASjsServer, { HttpTransport as ServerTransport, ExecuteScriptParams as ServerExecuteParams } from '@sasjs/adapter/server'
 const sas9: SASjs = new SASjsSas9()
 const viya: SASjs = new SASjsViya()
 const server: SASjs = new SASjsServer()
@@ -69,10 +70,25 @@ async function preserveReturnTypes(adapter: SASjs, viyaClient: SASjsViya) {
   const authCode: string | null = await adapter.getAuthCode('client')
   return { names, viyaNames, execNames, defaults, content, authCode }
 }
+export type {
+  RootTransport,
+  Sas9Transport,
+  ViyaTransport,
+  ServerTransport,
+  RootExecuteParams,
+  Sas9ExecuteParams,
+  ViyaExecuteParams,
+  ServerExecuteParams
+}
 export { sas9, viya, server, sas9Constructor, viyaConstructor, serverConstructor, preserveReturnTypes }
 `
-  for (const ext of ['mts', 'cts']) {
-    fs.writeFileSync(path.join(tmp, `consumer.${ext}`), source)
+  for (const [ext, moduleKind, resolution] of [
+    ['mts', 'ESNext', 'bundler'],
+    ['mts', 'NodeNext', 'NodeNext'],
+    ['cts', 'NodeNext', 'NodeNext']
+  ]) {
+    const file = `consumer.${moduleKind.toLowerCase()}.${ext}`
+    fs.writeFileSync(path.join(tmp, file), source)
     run(path.join(root, 'node_modules', '.bin', 'tsc'), [
       '--noEmit',
       '--strict',
@@ -80,12 +96,12 @@ export { sas9, viya, server, sas9Constructor, viyaConstructor, serverConstructor
       '--target',
       'ES2022',
       '--module',
-      ext === 'mts' ? 'ESNext' : 'NodeNext',
+      moduleKind,
       '--moduleResolution',
-      ext === 'mts' ? 'bundler' : 'NodeNext',
-      `consumer.${ext}`
+      resolution,
+      file
     ])
-    console.log(`packed ${ext} declaration assignments passed`)
+    console.log(`packed ${ext} (${moduleKind}/${resolution}) declaration checks passed`)
   }
   fs.writeFileSync(
     path.join(tmp, 'runtime.cjs'),

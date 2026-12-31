@@ -2,16 +2,13 @@ import type SASjs from '@sasjs/adapter'
 
 async function loadAdapterClass(): Promise<typeof SASjs> {
   if (import.meta.env.VITE_ADAPTER_FACADE === 'viya') {
-    return (await import('@sasjs/adapter/viya'))
-      .default as unknown as typeof SASjs
+    return (await import('@sasjs/adapter/viya')).default
   }
   if (import.meta.env.VITE_ADAPTER_FACADE === 'sas9') {
-    return (await import('@sasjs/adapter/sas9'))
-      .default as unknown as typeof SASjs
+    return (await import('@sasjs/adapter/sas9')).default
   }
   if (import.meta.env.VITE_ADAPTER_FACADE === 'server') {
-    return (await import('@sasjs/adapter/server'))
-      .default as unknown as typeof SASjs
+    return (await import('@sasjs/adapter/server')).default
   }
   const SASjsModule = await import('@sasjs/adapter')
   const SASjsImport = (SASjsModule as any).default || SASjsModule

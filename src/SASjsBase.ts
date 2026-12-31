@@ -10,6 +10,7 @@ import {
   LoginOptions,
   LoginResult,
   ExecutionQuery,
+  ExecuteScriptParams,
   Tables,
   DeployProgress
 } from './types'
@@ -39,29 +40,14 @@ import {
   ServerType,
   MacroVar,
   ExtraResponseAttributes,
-  SasAuthResponse,
-  AuthConfigSas9
+  SasAuthResponse
 } from '@sasjs/utils/types'
 import { RequestClient } from './request/RequestClient'
 import type { JobExecutor } from './job-execution/JobExecutor'
 import { FileUploader } from './job-execution/FileUploader'
 import type { HttpError, HttpResponse } from './types/RequestClient'
 
-export interface ExecuteScriptParams {
-  linesOfCode: string[]
-  fileName?: string
-  contextName?: string
-  runTime?: string
-  authConfig?: AuthConfig
-  /**
-   * @deprecated The credentials are appended to the `_program` query string,
-   * which SAS 9 only accepts when the platform is configured to allow URL
-   * credentials. See the "SAS 9 credentials" note in the README.
-   */
-  authConfigSas9?: AuthConfigSas9
-  debug?: boolean
-  onTokensRefreshed?: OnTokensRefreshed
-}
+export type { ExecuteScriptParams }
 
 export const defaultConfig: SASjsConfig = {
   serverUrl: '',
