@@ -837,8 +837,11 @@ class SASjs extends SASjsBase {
 // The root constructor still uses the full synchronous implementation. Its
 // shared instance type lets a type-only root import describe any facade while
 // retaining protected hooks for downstream subclasses.
-type SASjsFacade = SASjsBase &
-  Pick<InstanceType<typeof SASjs>, keyof InstanceType<typeof SASjs>>
+type SASjsFacade = Pick<
+  InstanceType<typeof SASjs>,
+  keyof InstanceType<typeof SASjs>
+> &
+  SASjsBase
 const SASjsFacade: {
   new (config?: Partial<SASjsConfig>): SASjsFacade
   readonly prototype: SASjsFacade

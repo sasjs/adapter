@@ -13,6 +13,15 @@ import {
   Tables,
   DeployProgress
 } from './types'
+import type {
+  Context,
+  ContextAllAttributes,
+  Folder,
+  File,
+  Job,
+  Session
+} from './types'
+import type { FileResource } from './types/FileResource'
 import type { SASViyaApiClient } from './SASViyaApiClient'
 import type { SAS9ApiClient } from './SAS9ApiClient'
 import type { SASjsApiClient, SASjsAuthResponse } from './SASjsApiClient'
@@ -172,7 +181,7 @@ export default class SASjsBase {
     _query: ExecutionQuery,
     _appLoc: string,
     _authConfig?: AuthConfig
-  ): Promise<any> {
+  ): Promise<{ result: any; log: any } | undefined> {
     this.isMethodSupported('executeScript', [ServerType.Sasjs])
     throw new Error(
       `Method 'executeJob' is only supported on ${ServerType.Sasjs} servers.`
@@ -183,7 +192,15 @@ export default class SASjsBase {
    * Gets compute contexts.
    * @param accessToken - an access token for an authorised user.
    */
-  public async getComputeContexts(_accessToken: string): Promise<any> {
+  public async getComputeContexts(_accessToken: string): Promise<
+    {
+      createdBy: any
+      id: any
+      name: any
+      version: any
+      attributes: {}
+    }[]
+  > {
     this.isMethodSupported('getComputeContexts', [ServerType.SasViya])
     throw new Error(
       `Method 'getComputeContexts' is only supported on ${ServerType.SasViya} servers.`
@@ -194,7 +211,15 @@ export default class SASjsBase {
    * Gets launcher contexts.
    * @param accessToken - an access token for an authorised user.
    */
-  public async getLauncherContexts(_accessToken: string): Promise<any> {
+  public async getLauncherContexts(_accessToken: string): Promise<
+    {
+      createdBy: any
+      id: any
+      name: any
+      version: any
+      attributes: {}
+    }[]
+  > {
     this.isMethodSupported('getLauncherContexts', [ServerType.SasViya])
     throw new Error(
       `Method 'getLauncherContexts' is only supported on ${ServerType.SasViya} servers.`
@@ -204,7 +229,7 @@ export default class SASjsBase {
   /**
    * Gets default(system) launcher contexts.
    */
-  public getDefaultComputeContexts(): any {
+  public getDefaultComputeContexts(): string[] {
     this.isMethodSupported('getDefaultComputeContexts', [ServerType.SasViya])
     throw new Error(
       `Method 'getDefaultComputeContexts' is only supported on ${ServerType.SasViya} servers.`
@@ -215,7 +240,7 @@ export default class SASjsBase {
    * Gets executable compute contexts.
    * @param authConfig - an access token, refresh token, client and secret for an authorised user.
    */
-  public async getExecutableContexts(_authConfig: AuthConfig): Promise<any> {
+  public async getExecutableContexts(_authConfig: AuthConfig): Promise<any[]> {
     this.isMethodSupported('getExecutableContexts', [ServerType.SasViya])
     throw new Error(
       `Method 'getExecutableContexts' is only supported on ${ServerType.SasViya} servers.`
@@ -238,7 +263,7 @@ export default class SASjsBase {
     _autoExecLines: string[],
     _accessToken: string,
     _authorisedUsers?: string[]
-  ): Promise<any> {
+  ): Promise<Context> {
     this.isMethodSupported('createComputeContext', [ServerType.SasViya])
     throw new Error(
       `Method 'createComputeContext' is only supported on ${ServerType.SasViya} servers.`
@@ -257,7 +282,7 @@ export default class SASjsBase {
     _description: string,
     _launchType: string,
     _accessToken: string
-  ): Promise<any> {
+  ): Promise<Context> {
     this.isMethodSupported('createLauncherContext', [ServerType.SasViya])
     throw new Error(
       `Method 'createLauncherContext' is only supported on ${ServerType.SasViya} servers.`
@@ -274,7 +299,7 @@ export default class SASjsBase {
     _contextName: string,
     _editedContext: EditContextInput,
     _accessToken?: string
-  ): Promise<any> {
+  ): Promise<{ result: Context; etag: string }> {
     this.isMethodSupported('editComputeContext', [ServerType.SasViya])
     throw new Error(
       `Method 'editComputeContext' is only supported on ${ServerType.SasViya} servers.`
@@ -289,7 +314,7 @@ export default class SASjsBase {
   public async deleteComputeContext(
     _contextName: string,
     _accessToken?: string
-  ): Promise<any> {
+  ): Promise<{ result: Context; etag: string }> {
     this.isMethodSupported('deleteComputeContext', [ServerType.SasViya])
     throw new Error(
       `Method 'deleteComputeContext' is only supported on ${ServerType.SasViya} servers.`
@@ -305,7 +330,7 @@ export default class SASjsBase {
   public async getComputeContextByName(
     _contextName: string,
     _accessToken?: string
-  ): Promise<any> {
+  ): Promise<Context> {
     this.isMethodSupported('getComputeContextByName', [ServerType.SasViya])
     throw new Error(
       `Method 'getComputeContextByName' is only supported on ${ServerType.SasViya} servers.`
@@ -320,7 +345,7 @@ export default class SASjsBase {
   public async getComputeContextById(
     _contextId: string,
     _accessToken?: string
-  ): Promise<any> {
+  ): Promise<ContextAllAttributes> {
     this.isMethodSupported('getComputeContextById', [ServerType.SasViya])
     throw new Error(
       `Method 'getComputeContextById' is only supported on ${ServerType.SasViya} servers.`
@@ -330,7 +355,7 @@ export default class SASjsBase {
   public async createSession(
     _contextName: string,
     _accessToken: string
-  ): Promise<any> {
+  ): Promise<Session> {
     this.isMethodSupported('createSession', [ServerType.SasViya])
     throw new Error(
       `Method 'createSession' is only supported on ${ServerType.SasViya} servers.`
@@ -353,7 +378,7 @@ export default class SASjsBase {
     _accessToken?: string,
     _sasApiClient?: SASViyaApiClient,
     _isForced?: boolean
-  ): Promise<any> {
+  ): Promise<Folder> {
     this.isMethodSupported('createFolder', [ServerType.SasViya])
     throw new Error(
       `Method 'createFolder' is only supported on ${ServerType.SasViya} servers.`
@@ -376,7 +401,7 @@ export default class SASjsBase {
     _parentFolderUri?: string,
     _accessToken?: string,
     _sasApiClient?: SASViyaApiClient
-  ): Promise<any> {
+  ): Promise<File> {
     this.isMethodSupported('createFile', [ServerType.SasViya])
     throw new Error(
       `Method 'createFile' is only supported on ${ServerType.SasViya} servers.`
@@ -394,7 +419,7 @@ export default class SASjsBase {
     _folderPath: string,
     _fileName: string,
     _accessToken?: string
-  ): Promise<any> {
+  ): Promise<string> {
     this.isMethodSupported('getFileContent', [ServerType.SasViya])
     throw new Error(
       `Method 'getFileContent' is only supported on ${ServerType.SasViya} servers.`
@@ -414,7 +439,7 @@ export default class SASjsBase {
     _fileName: string,
     _content: string,
     _accessToken?: string
-  ): Promise<any> {
+  ): Promise<FileResource> {
     this.isMethodSupported('updateFileContent', [ServerType.SasViya])
     throw new Error(
       `Method 'updateFileContent' is only supported on ${ServerType.SasViya} servers.`
@@ -429,7 +454,7 @@ export default class SASjsBase {
   public async getFolder(
     _folderPath: string,
     _accessToken?: string
-  ): Promise<any> {
+  ): Promise<unknown> {
     this.isMethodSupported('getFolder', [ServerType.SasViya])
     throw new Error(
       `Method 'getFolder' is only supported on ${ServerType.SasViya} servers.`
@@ -444,7 +469,7 @@ export default class SASjsBase {
   public async deleteFolder(
     _folderPath: string,
     _accessToken: string
-  ): Promise<any> {
+  ): Promise<Folder | undefined> {
     this.isMethodSupported('deleteFolder', [ServerType.SasViya])
     throw new Error(
       `Method 'deleteFolder' is only supported on ${ServerType.SasViya} servers.`
@@ -462,7 +487,7 @@ export default class SASjsBase {
     _accessToken?: string,
     _limit?: number,
     _returnDetails = false
-  ): Promise<any> {
+  ): Promise<any[] | undefined> {
     this.isMethodSupported('listFolder', [ServerType.SasViya])
     throw new Error(
       `Method 'listFolder' is only supported on ${ServerType.SasViya} servers.`
@@ -481,7 +506,7 @@ export default class SASjsBase {
     _targetParentFolder: string,
     _targetFolderName: string,
     _accessToken: string
-  ): Promise<any> {
+  ): Promise<Folder | undefined> {
     this.isMethodSupported('moveFolder', [ServerType.SasViya])
     throw new Error(
       `Method 'moveFolder' is only supported on ${ServerType.SasViya} servers.`
@@ -495,14 +520,14 @@ export default class SASjsBase {
     _parentFolderUri?: string,
     _accessToken?: string,
     _sasApiClient?: SASViyaApiClient
-  ): Promise<any> {
+  ): Promise<{ result: Job; etag: string; status?: number }> {
     this.isMethodSupported('createJobDefinition', [ServerType.SasViya])
     throw new Error(
       `Method 'createJobDefinition' is only supported on ${ServerType.SasViya} servers.`
     )
   }
 
-  public async getAuthCode(_clientId: string): Promise<any> {
+  public async getAuthCode(_clientId: string): Promise<string | null> {
     this.isMethodSupported('getAuthCode', [ServerType.SasViya])
     throw new Error(
       `Method 'getAuthCode' is only supported on ${ServerType.SasViya} servers.`
@@ -561,7 +586,7 @@ export default class SASjsBase {
   public async deleteClient(
     _clientId: string,
     _accessToken: string
-  ): Promise<any> {
+  ): Promise<unknown> {
     this.isMethodSupported('deleteClient', [ServerType.SasViya])
     throw new Error(
       `Method 'deleteClient' is only supported on ${ServerType.SasViya} servers.`

@@ -57,7 +57,19 @@ const server: SASjs = new SASjsServer()
 const sas9Constructor: typeof RootConstructor = SASjsSas9
 const viyaConstructor: typeof RootConstructor = SASjsViya
 const serverConstructor: typeof RootConstructor = SASjsServer
-export { sas9, viya, server, sas9Constructor, viyaConstructor, serverConstructor }
+async function preserveReturnTypes(adapter: SASjs, viyaClient: SASjsViya) {
+  const contexts = await adapter.getComputeContexts('token')
+  const names: string[] = contexts.map((c) => c.name)
+  const viyaContexts = await viyaClient.getComputeContexts('token')
+  const viyaNames: string[] = viyaContexts.map((c) => c.name)
+  const executable = await adapter.getExecutableContexts({} as any)
+  const execNames: any[] = executable.map((c) => c.name)
+  const defaults: string[] = adapter.getDefaultComputeContexts()
+  const content: string = await adapter.getFileContent('/Public', 'x')
+  const authCode: string | null = await adapter.getAuthCode('client')
+  return { names, viyaNames, execNames, defaults, content, authCode }
+}
+export { sas9, viya, server, sas9Constructor, viyaConstructor, serverConstructor, preserveReturnTypes }
 `
   for (const ext of ['mts', 'cts']) {
     fs.writeFileSync(path.join(tmp, `consumer.${ext}`), source)
