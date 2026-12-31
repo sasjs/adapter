@@ -23,6 +23,7 @@ import { spawn } from 'node:child_process'
 import {
   mkdtempSync,
   readFileSync,
+  readdirSync,
   rmSync,
   mkdirSync,
   copyFileSync,
@@ -270,90 +271,131 @@ const main = async () => {
     }
 
     useLocalBuild()
-    await run('npm', ['run', 'build'], testsDir, env)
-    const sitePort = await freePort()
-    const site = await serve(join(testsDir, 'dist'), sitePort, {
-      '/config.json': config
-    })
-    try {
-      await run(
-        'npm',
-        [
-          'run',
-          'cy:run',
-          '--',
-          '--spec',
-          'cypress/integration/sasjs.tests.ts',
-          '--env',
-          [
-            `sasjsTestsUrl=http://127.0.0.1:${sitePort}`,
-            'testingFinishTimeout=180000'
-          ].join(','),
-          '--config',
-          `screenshotsFolder=${join(evidence, 'screenshots')},video=false`
-        ],
-        repoRoot,
-        cypressEnv
+    const facades = (process.env.ADAPTER_FACADES || 'root,viya')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean)
+
+    for (const facade of facades) {
+      log(`building and running suite with adapter facade '${facade}'`)
+      const buildEnv = {
+        ...env,
+        VITE_ADAPTER_FACADE: facade === 'root' ? '' : facade
+      }
+      await run('npm', ['run', 'build'], testsDir, buildEnv)
+
+      const distJs = readdirSync(join(testsDir, 'dist')).filter((f) =>
+        f.endsWith('.js')
       )
-    } finally {
-      site.close()
+      if (facade === 'viya') {
+        const forbidden = [
+          'SAS9ApiClient',
+          'Sas9JobExecutor',
+          'SASjsApiClient',
+          'SasjsJobExecutor',
+          'Auth config for sas9 is not provided'
+        ]
+        for (const file of distJs) {
+          const text = readFileSync(join(testsDir, 'dist', file), 'utf8')
+          for (const marker of forbidden) {
+            if (text.includes(marker)) {
+              throw new Error(
+                `viya facade build (${file}) unexpectedly contains ${marker}`
+              )
+            }
+          }
+        }
+        log(
+          `verified ${distJs.length} Vite dist bundle file(s) for '${facade}' contain no SAS 9 / SASjs Server platform code`
+        )
+      }
+
+      const sitePort = await freePort()
+      const site = await serve(join(testsDir, 'dist'), sitePort, {
+        '/config.json': config
+      })
+      try {
+        await run(
+          'npm',
+          [
+            'run',
+            'cy:run',
+            '--',
+            '--spec',
+            'cypress/integration/sasjs.tests.ts',
+            '--env',
+            [
+              `sasjsTestsUrl=http://127.0.0.1:${sitePort}`,
+              'testingFinishTimeout=180000'
+            ].join(','),
+            '--config',
+            `screenshotsFolder=${join(evidence, 'screenshots', facade)},video=false`
+          ],
+          repoRoot,
+          cypressEnv
+        )
+      } finally {
+        site.close()
+      }
+
+      // Cypress asserts that no card failed; this adds the inventory, so a green run
+      // states which cards ran and a card that never rendered cannot read as a pass.
+      // The expectation is what the app itself declared (the suites it handed its
+      // runner), not a total kept here: adding a card needs no edit in this file, and
+      // a card that goes missing is named.
+      for (const mode of ['normal', 'debug']) {
+        const file = join(evidence, `cards-${mode}.json`)
+        if (!existsSync(file))
+          throw new Error(`missing evidence for ${facade} ${mode} run`)
+        copyFileSync(file, join(evidence, `${facade}-cards-${mode}.json`))
+        const { declared, cards } = inventoryOf(file)
+
+        const want = tally(declared.map(nameOf))
+        const got = tally(cards.map(nameOf))
+        const suites = tally(declared.map((card) => card.suite))
+        const problems = []
+        const absent = viyaSuites.filter((suite) => !suites.has(suite))
+        if (absent.length)
+          problems.push(
+            `the app declared no cards for suite(s) a SASVIYA run carries: ${absent.join(', ')}`
+          )
+        const failed = cards.filter((card) => card.status !== 'passed')
+        if (failed.length)
+          problems.push(
+            `${failed.length} card(s) did not pass: ${failed
+              .map((card) => `${nameOf(card)} (${card.status})`)
+              .join(', ')}`
+          )
+        const missing = [...want].filter(([name, n]) => (got.get(name) || 0) < n)
+        if (missing.length)
+          problems.push(
+            `${missing.length} declared card(s) were not rendered: ${missing
+              .map(([name]) => name)
+              .join(', ')}`
+          )
+        const extra = [...got].filter(([name, n]) => n > (want.get(name) || 0))
+        if (extra.length)
+          problems.push(
+            `${extra.length} rendered card(s) are not declared by the suite: ${extra
+              .map(([name]) => name)
+              .join(', ')}`
+          )
+        if (problems.length)
+          throw new Error(`${facade} ${mode}: ${problems.join('; ')}`)
+
+        log(
+          `${facade} ${mode}: ${cards.length}/${declared.length} declared cards passed (${[
+            ...suites
+          ]
+            .map(([suite, n]) => `${suite} ${n}`)
+            .join(', ')})`
+        )
+      }
     }
   } finally {
     if (server) server.kill('SIGTERM')
     if (work && !process.env.KEEP_LOCAL_VIYA)
       rmSync(work, { recursive: true, force: true })
-  }
-
-  // Cypress asserts that no card failed; this adds the inventory, so a green run
-  // states which cards ran and a card that never rendered cannot read as a pass.
-  // The expectation is what the app itself declared (the suites it handed its
-  // runner), not a total kept here: adding a card needs no edit in this file, and
-  // a card that goes missing is named.
-  for (const mode of ['normal', 'debug']) {
-    const file = join(evidence, `cards-${mode}.json`)
-    if (!existsSync(file))
-      throw new Error(`missing evidence for the ${mode} run`)
-    const { declared, cards } = inventoryOf(file)
-
-    const want = tally(declared.map(nameOf))
-    const got = tally(cards.map(nameOf))
-    const suites = tally(declared.map((card) => card.suite))
-    const problems = []
-    const absent = viyaSuites.filter((suite) => !suites.has(suite))
-    if (absent.length)
-      problems.push(
-        `the app declared no cards for suite(s) a SASVIYA run carries: ${absent.join(', ')}`
-      )
-    const failed = cards.filter((card) => card.status !== 'passed')
-    if (failed.length)
-      problems.push(
-        `${failed.length} card(s) did not pass: ${failed
-          .map((card) => `${nameOf(card)} (${card.status})`)
-          .join(', ')}`
-      )
-    const missing = [...want].filter(([name, n]) => (got.get(name) || 0) < n)
-    if (missing.length)
-      problems.push(
-        `${missing.length} declared card(s) were not rendered: ${missing
-          .map(([name]) => name)
-          .join(', ')}`
-      )
-    const extra = [...got].filter(([name, n]) => n > (want.get(name) || 0))
-    if (extra.length)
-      problems.push(
-        `${extra.length} rendered card(s) are not declared by the suite: ${extra
-          .map(([name]) => name)
-          .join(', ')}`
-      )
-    if (problems.length) throw new Error(`${mode}: ${problems.join('; ')}`)
-
-    log(
-      `${mode}: ${cards.length}/${declared.length} declared cards passed (${[
-        ...suites
-      ]
-        .map(([suite, n]) => `${suite} ${n}`)
-        .join(', ')})`
-    )
   }
 }
 
