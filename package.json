@@ -238,7 +238,7 @@
     "es-define-property": "npm:@socketregistry/es-define-property@1.0.7",
     "es-set-tostringtag": "npm:@socketregistry/es-set-tostringtag@1.0.10",
     "function-bind": "npm:@socketregistry/function-bind@1.0.7",
-    "glob": "15.0.5",
+    "glob": "15.0.14",
     "gopd": "npm:@socketregistry/gopd@1.0.7",
     "has-symbols": "npm:@socketregistry/has-symbols@1.0.7",
     "has-tostringtag": "npm:@socketregistry/has-tostringtag@1.0.7",
