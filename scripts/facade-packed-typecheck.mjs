@@ -1,0 +1,104 @@
+#!/usr/bin/env node
+// Check the packed declarations and runtime exports as independent consumers.
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+const build = path.join(root, 'build')
+const manifest = path.join(build, 'package.json')
+assert.ok(
+  fs.existsSync(path.join(build, 'index.d.ts')),
+  'run npm run build first'
+)
+const existed = fs.existsSync(manifest)
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'adapter-facade-consumer-'))
+const run = (command, args, cwd = tmp) =>
+  execFileSync(command, args, { cwd, stdio: 'inherit' })
+try {
+  if (!existed) fs.copyFileSync(path.join(root, 'package.json'), manifest)
+  run('npm', ['pack', build, '--pack-destination', tmp, '--silent'])
+  const tarballs = fs.readdirSync(tmp).filter((name) => name.endsWith('.tgz'))
+  assert.equal(tarballs.length, 1)
+  fs.writeFileSync(
+    path.join(tmp, 'package.json'),
+    JSON.stringify({ private: true })
+  )
+  run('npm', [
+    'install',
+    path.join(tmp, tarballs[0]),
+    '--omit=dev',
+    '--ignore-scripts',
+    '--no-audit',
+    '--no-fund'
+  ])
+
+  // TypeScript and Node declarations are tooling, not adapter dependencies.
+  const types = path.join(tmp, 'node_modules', '@types')
+  fs.mkdirSync(types, { recursive: true })
+  if (!fs.existsSync(path.join(types, 'node'))) {
+    fs.symlinkSync(
+      path.join(root, 'node_modules', '@types', 'node'),
+      path.join(types, 'node'),
+      'dir'
+    )
+  }
+  const source = `import type SASjs from '@sasjs/adapter'
+import type RootConstructor from '@sasjs/adapter'
+import SASjsSas9 from '@sasjs/adapter/sas9'
+import SASjsViya from '@sasjs/adapter/viya'
+import SASjsServer from '@sasjs/adapter/server'
+const sas9: SASjs = new SASjsSas9()
+const viya: SASjs = new SASjsViya()
+const server: SASjs = new SASjsServer()
+const sas9Constructor: typeof RootConstructor = SASjsSas9
+const viyaConstructor: typeof RootConstructor = SASjsViya
+const serverConstructor: typeof RootConstructor = SASjsServer
+export { sas9, viya, server, sas9Constructor, viyaConstructor, serverConstructor }
+`
+  for (const ext of ['mts', 'cts']) {
+    fs.writeFileSync(path.join(tmp, `consumer.${ext}`), source)
+    run(path.join(root, 'node_modules', '.bin', 'tsc'), [
+      '--noEmit',
+      '--strict',
+      '--skipLibCheck',
+      '--target',
+      'ES2022',
+      '--module',
+      ext === 'mts' ? 'ESNext' : 'NodeNext',
+      '--moduleResolution',
+      ext === 'mts' ? 'bundler' : 'NodeNext',
+      `consumer.${ext}`
+    ])
+    console.log(`packed ${ext} declaration assignments passed`)
+  }
+  fs.writeFileSync(
+    path.join(tmp, 'runtime.cjs'),
+    `
+const assert = require('node:assert/strict')
+for (const [entry, expected] of [['', 'SASVIYA'], ['/sas9', 'SAS9'], ['/viya', 'SASVIYA'], ['/server', 'SASJS']]) {
+  const Adapter = require('@sasjs/adapter' + entry).default
+  assert.equal(new Adapter().getSasjsConfig().serverType, expected)
+}
+`
+  )
+  fs.writeFileSync(
+    path.join(tmp, 'runtime.mjs'),
+    `
+import assert from 'node:assert/strict'
+for (const [entry, expected] of [['', 'SASVIYA'], ['/sas9', 'SAS9'], ['/viya', 'SASVIYA'], ['/server', 'SASJS']]) {
+  const { default: Adapter } = await import('@sasjs/adapter' + entry)
+  assert.equal(new Adapter().getSasjsConfig().serverType, expected)
+}
+`
+  )
+  run(process.execPath, ['runtime.cjs'])
+  run(process.execPath, ['runtime.mjs'])
+  console.log('packed CJS and ESM runtime constructors passed')
+} finally {
+  fs.rmSync(tmp, { recursive: true, force: true })
+  if (!existed) fs.rmSync(manifest, { force: true })
+}

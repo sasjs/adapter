@@ -3,6 +3,7 @@ import * as https from 'https'
 import * as util from 'util'
 import * as path from 'path'
 import * as zlib from 'zlib'
+import { Readable } from 'stream'
 import { getProxyForUrl } from 'proxy-from-env'
 import { HttpProxyAgent } from 'http-proxy-agent'
 import { HttpsProxyAgent } from 'https-proxy-agent'
@@ -137,7 +138,19 @@ const decompressBuffer = (
     finishFlush: zlib.constants.Z_SYNC_FLUSH
   }
   if (enc === 'gzip' || enc === 'x-gzip') return zlib.gunzipSync(buf, options)
-  if (enc === 'deflate') return zlib.inflateSync(buf, options)
+  if (enc === 'deflate') {
+    // A zlib wrapper has a DEFLATE CMF and a header divisible by 31.
+    // Select the decoder up front: retrying raw after a checksum failure
+    // would hide corruption in an otherwise valid wrapped stream.
+    const wrapped =
+      buf.length >= 2 &&
+      (buf[0] & 0x0f) === 8 &&
+      buf[0] >> 4 <= 7 &&
+      ((buf[0] << 8) | buf[1]) % 31 === 0
+    return wrapped || buf.length === 0
+      ? zlib.inflateSync(buf, options)
+      : zlib.inflateRawSync(buf, options)
+  }
   if (enc === 'br') return zlib.brotliDecompressSync(buf)
   return buf
 }
@@ -168,6 +181,8 @@ export const nodeHttpRequest = async (
   let forwardingForm = true
   // Retain queued parts before URL, cookie and proxy processing can fail.
   const form = isNodeFormData(config.data) ? config.data : undefined
+  const rawStream =
+    !form && config.data instanceof Readable ? config.data : undefined
   const internals = form as any
   const parts: any[] = form
     ? [internals._currentStream, ...internals._streams].filter(Boolean)
@@ -244,7 +259,23 @@ export const nodeHttpRequest = async (
     }
   }
   const stopForm = () => {
-    if (!form || formStopped || formEnded) return
+    if (formStopped || formEnded) return
+    if (rawStream) {
+      formStopped = true
+      forwardingForm = false
+      rawStream.pause()
+      // An fs stream may still be opening when canceled.
+      if (!rawStream.closed) {
+        const ignoreLateError = () => {}
+        rawStream.once('close', () =>
+          rawStream.removeListener('error', ignoreLateError)
+        )
+        rawStream.once('error', ignoreLateError)
+        rawStream.destroy()
+      }
+      return
+    }
+    if (!form) return
     if (lazyDeliveryDepth) {
       deferStop = true
       return
@@ -354,6 +385,82 @@ export const nodeHttpRequest = async (
       )
     }
 
+    if (
+      isNodeFormData(bodyData) &&
+      !['GET', 'HEAD'].includes((config.method || 'GET').toUpperCase()) &&
+      !(bodyData as any)._streams.some(
+        (part: any, index: number) =>
+          index % 3 === 1 && typeof part === 'function'
+      ) &&
+      !hasHeaderCaseInsensitive(headers, 'content-length') &&
+      !hasHeaderCaseInsensitive(headers, 'transfer-encoding')
+    ) {
+      if (bodyData.hasKnownLength()) {
+        headers['Content-Length'] = bodyData.getLengthSync()
+      } else if (
+        // Only measure filesystem streams. form-data's HTTP-request retriever
+        // waits for a response indefinitely and resumes the source as a side effect.
+        (bodyData as any)._valuesToMeasure.every(
+          (value: any) =>
+            Object.prototype.hasOwnProperty.call(value, 'fd') && value.path
+        )
+      ) {
+        const measuringForm = bodyData
+        const length = await new Promise<number | undefined>(
+          (resolve, reject) => {
+            let done = false
+            let timer: ReturnType<typeof setTimeout> | undefined
+            const finish = (error?: any, value?: number) => {
+              if (done) return
+              done = true
+              if (timer) clearTimeout(timer)
+              config.signal?.removeEventListener?.('abort', abort)
+              measuringForm.removeListener('error', onError)
+              if (error) reject(error)
+              else
+                resolve(
+                  Number.isSafeInteger(value) && value! >= 0 ? value : undefined
+                )
+            }
+            const abort = () =>
+              finish(new HttpError('canceled', 'ERR_CANCELED', config))
+            const onError = (error: any) => finish(error)
+            measuringForm.on('error', onError)
+            config.signal?.addEventListener?.('abort', abort)
+            if (config.signal?.aborted) return abort()
+            // Stat is normally fast, but a stuck filesystem must not stall an
+            // otherwise unbounded request forever. Fall back to chunked upload.
+            const measurementLimit = 1000
+            if (
+              typeof config.timeout === 'number' &&
+              config.timeout > 0 &&
+              config.timeout <= measurementLimit
+            ) {
+              timer = setTimeout(
+                () =>
+                  finish(
+                    new HttpError(
+                      `timeout of ${config.timeout}ms exceeded`,
+                      'ECONNABORTED',
+                      config
+                    )
+                  ),
+                config.timeout
+              )
+            } else {
+              timer = setTimeout(() => finish(), measurementLimit)
+            }
+            measuringForm.getLength((error, value) => {
+              // Unavailable metadata does not prevent a chunked upload.
+              if (error) finish()
+              else finish(undefined, value)
+            })
+          }
+        )
+        if (length !== undefined) headers['Content-Length'] = length
+      }
+    }
+
     if (config.cookieJar?.getCookieStringSync) {
       const cookieStr = config.cookieJar.getCookieStringSync(targetUrl)
       if (cookieStr && !hasHeaderCaseInsensitive(headers, 'cookie')) {
@@ -362,6 +469,8 @@ export const nodeHttpRequest = async (
     }
 
     const method = (config.method || 'GET').toUpperCase()
+    const streamingBody =
+      isNodeFormData(bodyData) || bodyData instanceof Readable
     // Capture the emitted form, not getBuffer(): that method silently omits
     // lazy parts even when hasKnownLength() reports true.
     let replayableForm: Buffer | undefined
@@ -517,7 +626,7 @@ export const nodeHttpRequest = async (
             config.maxRedirects !== 0
           ) {
             res.resume()
-            if (isNodeFormData(bodyData) && !req?.writableFinished) {
+            if (streamingBody && !req?.writableFinished) {
               bodyData.pause()
               req?.destroy()
             }
@@ -540,7 +649,7 @@ export const nodeHttpRequest = async (
             try {
               nextUrl = new URL(location, parsedUrl)
             } catch {
-              if (isNodeFormData(bodyData) && !req?.writableFinished) {
+              if (streamingBody && !req?.writableFinished) {
                 bodyData.pause()
                 req?.destroy()
               }
@@ -596,7 +705,7 @@ export const nodeHttpRequest = async (
               }
             }
             const preservesBody = nextMethod !== 'GET' && nextMethod !== 'HEAD'
-            if (isNodeFormData(bodyData) && !req?.writableFinished) {
+            if (streamingBody && !req?.writableFinished) {
               forwardingForm = false
               if (!preservesBody || replayableForm) stopForm()
               req?.destroy()
@@ -609,11 +718,7 @@ export const nodeHttpRequest = async (
             }
             const follow = () => {
               if (settled) return
-              if (
-                preservesBody &&
-                isNodeFormData(bodyData) &&
-                !replayableForm
-              ) {
+              if (preservesBody && streamingBody && !replayableForm) {
                 replayableForm = Buffer.concat(formChunks)
               }
               const nextConfig: HttpRequestConfig = {
@@ -634,7 +739,7 @@ export const nodeHttpRequest = async (
             }
             if (
               preservesBody &&
-              isNodeFormData(bodyData) &&
+              streamingBody &&
               !replayableForm &&
               !formEnded
             ) {
@@ -651,8 +756,7 @@ export const nodeHttpRequest = async (
             return
           }
 
-          const interruptedForm =
-            isNodeFormData(bodyData) && !req?.writableFinished
+          const interruptedForm = streamingBody && !req?.writableFinished
           const interruptedSocket = interruptedForm ? req?.socket : undefined
           if (interruptedSocket) {
             // The request cannot safely share a keep-alive connection when the
@@ -719,7 +823,9 @@ export const nodeHttpRequest = async (
                 type: headersObj['content-type'] || ''
               })
             } else {
-              const text = rawBuf.toString('utf8')
+              const decoded = rawBuf.toString('utf8')
+              const text =
+                decoded.charCodeAt(0) === 0xfeff ? decoded.slice(1) : decoded
               if (config.responseType === 'text') {
                 data = text
               } else if (text === '') {
@@ -784,12 +890,40 @@ export const nodeHttpRequest = async (
       ) {
         stopForm()
         req.end()
-      } else if (isNodeFormData(bodyData)) {
+      } else if (streamingBody) {
+        if (rawStream?.destroyed || rawStream?.readableEnded) {
+          const error = new HttpError(
+            'Stream closed before ending',
+            'ERR_STREAM_PREMATURE_CLOSE',
+            config
+          )
+          req.destroy(error)
+          finishReject(error)
+          return
+        }
         {
           const form = bodyData
           const onFormData = (chunk: Buffer | string) => {
             if (settled || (!forwardingForm && !replayPending)) return
-            const bytes = Buffer.from(chunk)
+            let bytes: Buffer
+            try {
+              if (
+                rawStream &&
+                typeof chunk !== 'string' &&
+                !(chunk instanceof Uint8Array)
+              ) {
+                throw Object.assign(
+                  new TypeError('Stream chunks must be strings or Uint8Arrays'),
+                  { code: 'ERR_INVALID_ARG_TYPE' }
+                )
+              }
+              bytes = Buffer.from(chunk)
+            } catch (err: any) {
+              const wrapped = new HttpError(err.message, err.code, config)
+              req?.destroy(wrapped)
+              finishReject(wrapped)
+              return
+            }
             if (!replayableForm && redirectsRemaining > 0)
               formChunks.push(bytes)
             if (replayTimer !== undefined && config.timeout) {
@@ -803,8 +937,19 @@ export const nodeHttpRequest = async (
             if (forwardingForm) req?.end()
             replayPending?.()
           }
+          const onStreamClose = () => {
+            if (formEnded || formStopped || settled) return
+            const error = new HttpError(
+              'Stream closed before ending',
+              'ERR_STREAM_PREMATURE_CLOSE',
+              config
+            )
+            req?.destroy(error)
+            finishReject(error)
+          }
           form.on('data', onFormData)
           form.on('end', onFormEnd)
+          if (rawStream) rawStream.once('close', onStreamClose)
           const onDrain = () => {
             if (forwardingForm && !settled) form.resume()
           }
@@ -812,6 +957,7 @@ export const nodeHttpRequest = async (
           removeFormListeners = () => {
             form.removeListener('data', onFormData)
             form.removeListener('end', onFormEnd)
+            rawStream?.removeListener('close', onStreamClose)
             req?.removeListener('drain', onDrain)
           }
         }

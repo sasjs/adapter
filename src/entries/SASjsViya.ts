@@ -1,7 +1,6 @@
 import SASjsBase, { ExecuteScriptParams } from '../SASjsBase'
 import type { SASViyaApiClient } from '../SASViyaApiClient'
 import type { RequestClient } from '../request/RequestClient'
-import type { JobExecutor } from '../job-execution/JobExecutor'
 import type {
   EditContextInput,
   PollOptions,
@@ -33,11 +32,6 @@ import {
  * and throws at construction if configured with another server type.
  */
 export class SASjsViya extends SASjsBase {
-  protected sasViyaApiClient!: SASViyaApiClient | null
-  protected webJobExecutor!: JobExecutor | null
-  protected computeJobExecutor!: JobExecutor | null
-  protected jesJobExecutor!: JobExecutor | null
-
   protected getDefaultServerType(): ServerType {
     return ServerType.SasViya
   }

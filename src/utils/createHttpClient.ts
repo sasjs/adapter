@@ -147,6 +147,12 @@ const serializeFormObject = (data: any): string => {
   return params.toString()
 }
 
+// Match the Node transport's Readable check without bundling Node streams.
+const isNodeReadable = (value: any): boolean =>
+  isNode() &&
+  typeof process.getBuiltinModule === 'function' &&
+  value instanceof process.getBuiltinModule('stream').Readable
+
 const snapshotPayloadBeforeWait = (
   data: any,
   headers: Record<string, string | number>,
@@ -173,7 +179,7 @@ const snapshotPayloadBeforeWait = (
     }
     return data
   }
-  if (isNodeFormData(data)) return data
+  if (isNodeFormData(data) || isNodeReadable(data)) return data
   if (typeof FormData !== 'undefined' && data instanceof FormData) {
     if (typeof data.entries !== 'function') return data
     const snapshot = new FormData()
@@ -210,6 +216,26 @@ const snapshotPayloadBeforeWait = (
   return JSON.stringify(data)
 }
 
+const hasValidResponseMime = (contentType: string): boolean =>
+  /^[\t ]*[!#$%&'*+.^_`|~0-9a-z-]+\/[!#$%&'*+.^_`|~0-9a-z-]+[\t ]*(?:;|$)/i.test(
+    contentType
+  )
+
+// MIME parameters can contain quoted semicolons and escaped quotes. Scan whole
+// parameters rather than matching a charset-looking substring inside a value.
+const responseCharset = (contentType: string): string => {
+  if (!hasValidResponseMime(contentType)) return ''
+  const parameters =
+    /;\s*([^\s=;]+)\s*=\s*(?:"((?:\\.|[^"\\])*)"|([^;\s]*))\s*/g
+  let match: RegExpExecArray | null
+  while ((match = parameters.exec(contentType))) {
+    if (match[1].toLowerCase() === 'charset') {
+      return (match[2] ?? match[3] ?? '').replace(/\\(.)/g, '$1')
+    }
+  }
+  return ''
+}
+
 const fetchTransportRequest = async (
   targetUrl: string,
   config: HttpRequestConfig
@@ -221,6 +247,9 @@ const fetchTransportRequest = async (
 
   let body: BodyInit | undefined
   const method = (config.method || 'GET').toUpperCase()
+  // Axios' XHR adapter omits Content-Type when request data is undefined.
+  // Sending it on a bodyless cross-origin GET causes a needless preflight.
+  if (config.data === undefined) deleteHeaderCI(headers, 'content-type')
   if (
     method !== 'GET' &&
     method !== 'HEAD' &&
@@ -283,8 +312,76 @@ const fetchTransportRequest = async (
       data = await res.arrayBuffer()
     } else if (config.responseType === 'blob') {
       data = await res.blob()
-    } else {
+    } else if (typeof res.arrayBuffer !== 'function') {
+      // Tolerate response-like test doubles that implement only text().
       const text = await res.text()
+      if (config.responseType === 'text' || text === '') data = text
+      else {
+        try {
+          data = JSON.parse(text)
+        } catch {
+          data = text
+        }
+      }
+    } else {
+      const bytes = new Uint8Array(await res.arrayBuffer())
+      const contentType = res.headers.get('content-type') || ''
+      let charset = responseCharset(contentType)
+      if (charset) {
+        try {
+          new TextDecoder(charset)
+        } catch {
+          charset = ''
+        }
+      }
+      if (
+        !charset &&
+        config.responseType !== 'text' &&
+        (!hasValidResponseMime(contentType) ||
+          /(?:\/xml|\+xml)(?:\s*;|\s*$)/i.test(contentType))
+      ) {
+        // XHR's default responseType detects an XML declaration; explicit text
+        // responses instead use UTF-8 when no charset was declared.
+        if (
+          bytes[0] === 0x3c &&
+          bytes[1] === 0 &&
+          bytes[2] === 0x3f &&
+          bytes[3] === 0
+        )
+          charset = 'utf-16le'
+        else if (
+          bytes[0] === 0 &&
+          bytes[1] === 0x3c &&
+          bytes[2] === 0 &&
+          bytes[3] === 0x3f
+        )
+          charset = 'utf-16be'
+        else {
+          const prefix = Array.from(bytes.subarray(0, 1024), (b) =>
+            String.fromCharCode(b)
+          ).join('')
+          charset =
+            /^<\?xml\s[^?]*\bencoding\s*=\s*["']([^"']+)["']/.exec(
+              prefix
+            )?.[1] || ''
+        }
+      }
+      if (!charset) charset = 'utf-8'
+      // XHR gives a Unicode BOM precedence over the response charset.
+      if (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
+        charset = 'utf-8'
+      } else if (bytes[0] === 0xff && bytes[1] === 0xfe) {
+        charset = 'utf-16le'
+      } else if (bytes[0] === 0xfe && bytes[1] === 0xff) {
+        charset = 'utf-16be'
+      }
+      let decoder: TextDecoder
+      try {
+        decoder = new TextDecoder(charset)
+      } catch {
+        decoder = new TextDecoder('utf-8')
+      }
+      const text = decoder.decode(bytes)
       if (config.responseType === 'text' || text === '') {
         data = text
       } else {

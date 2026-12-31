@@ -1,7 +1,5 @@
 import SASjsBase, { ExecuteScriptParams } from '../SASjsBase'
-import type { SAS9ApiClient } from '../SAS9ApiClient'
 import type { RequestClient } from '../request/RequestClient'
-import type { JobExecutor } from '../job-execution/JobExecutor'
 import { ServerType, ExtraResponseAttributes } from '@sasjs/utils/types'
 import type { AuthConfig } from '../auth/AuthConfig'
 import { validateInput } from '../utils'
@@ -21,10 +19,6 @@ import {
  * server type.
  */
 export class SASjsSas9 extends SASjsBase {
-  protected sas9ApiClient!: SAS9ApiClient | null
-  protected sas9JobExecutor!: JobExecutor | null
-  protected webJobExecutor!: JobExecutor | null
-
   protected getDefaultServerType(): ServerType {
     return ServerType.Sas9
   }

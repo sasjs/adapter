@@ -5,11 +5,11 @@ import {
   VerboseMode,
   ErrorResponse,
   ExecutionQuery,
-  DeployProgress
+  DeployProgress,
+  SASjsConfig
 } from './types'
-import { SASViyaApiClient } from './SASViyaApiClient'
-import { SAS9ApiClient } from './SAS9ApiClient'
-import { SASjsApiClient, SASjsAuthResponse } from './SASjsApiClient'
+import type { SASViyaApiClient } from './SASViyaApiClient'
+import type { SASjsAuthResponse } from './SASjsApiClient'
 import type { OnTokensRefreshed } from './auth/getTokens'
 import type { AuthConfig } from './auth/AuthConfig'
 import {
@@ -19,7 +19,6 @@ import {
   SasAuthResponse
 } from '@sasjs/utils/types'
 import { RequestClient } from './request/RequestClient'
-import type { JobExecutor } from './job-execution/JobExecutor'
 import SASjsBase, { ExecuteScriptParams } from './SASjsBase'
 import {
   buildViyaClients,
@@ -44,18 +43,7 @@ import {
  * SASjs is a JavaScript adapter for SAS.
  *
  */
-export default class SASjs extends SASjsBase {
-  protected sasViyaApiClient!: SASViyaApiClient | null
-  protected sas9ApiClient!: SAS9ApiClient | null
-  protected sasJSApiClient!: SASjsApiClient | null
-  /** The mount the cached client was built for, so a change rebuilds it. */
-  protected sasJSApiBasePath!: string | null
-  protected webJobExecutor!: JobExecutor | null
-  protected sasjsJobExecutor!: JobExecutor | null
-  protected computeJobExecutor!: JobExecutor | null
-  protected jesJobExecutor!: JobExecutor | null
-  protected sas9JobExecutor!: JobExecutor | null
-
+class SASjs extends SASjsBase {
   protected createRequestClient(): RequestClient {
     return this.sasjsConfig.serverType === ServerType.Sasjs
       ? createSasjsRequestClient(this.sasjsConfig)
@@ -845,3 +833,14 @@ export default class SASjs extends SASjsBase {
     )
   }
 }
+
+// The root constructor still uses the full synchronous implementation. Its
+// shared instance type lets a type-only root import describe any facade while
+// retaining protected hooks for downstream subclasses.
+type SASjsFacade = SASjsBase &
+  Pick<InstanceType<typeof SASjs>, keyof InstanceType<typeof SASjs>>
+const SASjsFacade: {
+  new (config?: Partial<SASjsConfig>): SASjsFacade
+  readonly prototype: SASjsFacade
+} = SASjs
+export default SASjsFacade

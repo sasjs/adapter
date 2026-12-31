@@ -14,7 +14,8 @@ import {
   DeployProgress
 } from './types'
 import type { SASViyaApiClient } from './SASViyaApiClient'
-import type { SASjsAuthResponse } from './SASjsApiClient'
+import type { SAS9ApiClient } from './SAS9ApiClient'
+import type { SASjsApiClient, SASjsAuthResponse } from './SASjsApiClient'
 import {
   apiBaseFromPathSASJS,
   apiBasePrefix,
@@ -84,6 +85,18 @@ export default class SASjsBase {
   protected fileUploader: FileUploader | null = null
   protected authManager: AuthManager | null = null
   protected requestClient: RequestClient | null = null
+
+  // Type-only declarations keep the shared facade assignable to the root
+  // without initializing or importing another platform's runtime clients.
+  declare protected sasViyaApiClient: SASViyaApiClient | null
+  declare protected sas9ApiClient: SAS9ApiClient | null
+  declare protected sasJSApiClient: SASjsApiClient | null
+  declare protected sasJSApiBasePath: string | null
+  declare protected webJobExecutor: JobExecutor | null
+  declare protected sasjsJobExecutor: JobExecutor | null
+  declare protected computeJobExecutor: JobExecutor | null
+  declare protected jesJobExecutor: JobExecutor | null
+  declare protected sas9JobExecutor: JobExecutor | null
 
   constructor(config?: Partial<SASjsConfig>) {
     const allowed = this.getAllowedServerTypes()
@@ -697,6 +710,7 @@ export default class SASjsBase {
       ...this.sasjsConfig,
       ...config
     }
+    this.validateServerType(config.serverType)
     const data = { files, params }
 
     return await this.fileUploader!.execute(

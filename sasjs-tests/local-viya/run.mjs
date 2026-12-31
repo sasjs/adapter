@@ -184,6 +184,14 @@ const main = async () => {
   const env = { ...process.env }
 
   try {
+    // This runner is used by the PR browser job, which installs Cypress before
+    // building. Ordinary builds and the release job need no browser binary.
+    await run(
+      'node',
+      [join(repoRoot, 'scripts/browser-bundle-check.mjs')],
+      repoRoot,
+      env
+    )
     if (!estate) {
       const bin = process.env.SASJS_SERVER_BIN
       if (!bin || !existsSync(bin))

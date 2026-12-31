@@ -1,8 +1,6 @@
 import SASjsBase, { ExecuteScriptParams } from '../SASjsBase'
-import type { SASjsApiClient } from '../SASjsApiClient'
 import type { SASjsAuthResponse } from '../SASjsApiClient'
 import type { RequestClient } from '../request/RequestClient'
-import type { JobExecutor } from '../job-execution/JobExecutor'
 import type { ExecutionQuery, PollOptions, VerboseMode } from '../types'
 import {
   ServerType,
@@ -30,10 +28,6 @@ import {
  * with another server type.
  */
 export class SASjsServer extends SASjsBase {
-  protected sasJSApiClient!: SASjsApiClient | null
-  protected sasJSApiBasePath!: string | null
-  protected sasjsJobExecutor!: JobExecutor | null
-
   protected getDefaultServerType(): ServerType {
     return ServerType.Sasjs
   }

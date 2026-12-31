@@ -29,16 +29,7 @@ import type { OnTokensRefreshed } from './auth/getTokens'
 import { FileResource } from './types/FileResource'
 import { getLogger } from './utils/host'
 import { NotFoundError } from './types/errors/NotFoundError'
-
-const DEFAULT_COMPUTE_CONTEXTS = [
-  'CAS Formats service compute context',
-  'Data Mining compute context',
-  'Import 9 service compute context',
-  'SAS Job Execution compute context',
-  'SAS Model Manager compute context',
-  'SAS Studio compute context',
-  'SAS Visual Forecasting compute context'
-]
+import { createDefaultComputeContexts } from './utils/defaultComputeContexts'
 
 class TokenProviderError extends Error {
   constructor(error: unknown) {
@@ -124,7 +115,7 @@ export class SASViyaApiClient {
   private readonly managerServerUrl = this.serverUrl
   private sessionManager?: SessionManager
   private contextManager?: ContextManager
-  private defaultComputeContexts = [...DEFAULT_COMPUTE_CONTEXTS]
+  private defaultComputeContexts = createDefaultComputeContexts()
   private folderMap = new Map<string, Job[]>()
   private folderMapGeneration = 0
   private hasTokenProvider = false
@@ -258,7 +249,8 @@ export class SASViyaApiClient {
       if (!this.contextManager) {
         this.contextManager = new ContextManager(
           this.managerServerUrl,
-          this.requestClient
+          this.requestClient,
+          this.defaultComputeContexts
         )
       }
     }

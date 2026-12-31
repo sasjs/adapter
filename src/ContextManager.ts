@@ -3,17 +3,9 @@ import { Context, EditContextInput, ContextAllAttributes } from './types'
 import { isUrl } from './utils'
 import { prefixMessage } from '@sasjs/utils/error'
 import { RequestClient } from './request/RequestClient'
+import { createDefaultComputeContexts } from './utils/defaultComputeContexts'
 
 export class ContextManager {
-  private defaultComputeContexts = [
-    'CAS Formats service compute context',
-    'Data Mining compute context',
-    'Import 9 service compute context',
-    'SAS Job Execution compute context',
-    'SAS Model Manager compute context',
-    'SAS Studio compute context',
-    'SAS Visual Forecasting compute context'
-  ]
   private defaultLauncherContexts = [
     'CAS Formats service launcher context',
     'Data Mining launcher context',
@@ -34,7 +26,8 @@ export class ContextManager {
 
   constructor(
     private serverUrl: string,
-    private requestClient: RequestClient
+    private requestClient: RequestClient,
+    private defaultComputeContexts: string[] = createDefaultComputeContexts()
   ) {
     if (serverUrl) isUrl(serverUrl)
   }

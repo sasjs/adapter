@@ -6,16 +6,11 @@ const webpack = require('webpack')
 // in package.json points bundlers here, and script-tag and CDN consumers load
 // dist/sasjs-adapter.js directly.
 //
-// No Node polyfills. The source guards every node-only access with isNode() -
-// getLogger, getCwd and inspectValue in utils/host, and the node code paths -
-// and the one module that is node-only by contract, @sasjs/utils/file, is
-// aliased away rather than shimmed. Its call sites are behind isNode(), so a
-// browser never reaches them.
-//
-// `util` is mapped to nothing for the same reason: the one require of it
-// (host.inspectValue) is isNode()-guarded, and resolving it instead lands on the
-// util npm package, which is 28 KiB of Node's own util source carried in the
-// bundle for a call a browser never makes.
+// The Node-only platform module is replaced as a whole by the same browser
+// implementation used by the browser ESM build. Replacing just its imports
+// cannot work: top-level classes extend Node proxy-agent classes at load time.
+// Node polyfill trees are not introduced; remaining aliases cover other guarded
+// Node-only imports outside the platform module.
 //
 // A process stub is still needed, and webpack's ProvidePlugin puts it in every
 // module: code in the bundle reads process.platform, process.nextTick and
@@ -116,12 +111,17 @@ const browserConfig = {
   },
   resolve: {
     extensions: ['.ts', '.js'],
-    // Node builtins and Node-only packages the platform module imports in Node.
-    // They only run behind isNode() guards, so each maps to a tiny browser
-    // stand-in rather than a polyfill tree. `fs` and `readline` have no shim
-    // because no browser-reachable code names them.
+    // Keep the existing Node-only stand-ins for any other guarded imports;
+    // the platform contract itself is replaced below, before it can execute.
+    // `fs` and `readline` have no browser-reachable implementation.
     fallback: { fs: false, readline: false },
     alias: {
+      // Alias the resolved absolute module path, not `./platform`: the latter
+      // would also match unrelated imports from different source directories.
+      [path.resolve(__dirname, 'src/platform') + '$']: path.resolve(
+        __dirname,
+        'browser-shims/platform.browser.mjs'
+      ),
       '@sasjs/utils/file': path.resolve(
         __dirname,
         'browser-shims',
