@@ -30,8 +30,28 @@ describe('Node environment proxy transport', () => {
   let forwarded: { url: string; auth?: string }[]
   let tunnels: { url: string; auth?: string }[]
   let originHeaders: http.IncomingHttpHeaders[]
+  let originPaths: string[]
   const tunnelSockets = new Set<net.Socket>()
   const originalEnv: Record<string, string | undefined> = {}
+
+  const requestProxy = (path: string, headers: http.OutgoingHttpHeaders = {}) =>
+    new Promise<number>((resolve, reject) => {
+      const req = http.request(
+        {
+          hostname: '127.0.0.1',
+          port: (proxy.address() as net.AddressInfo).port,
+          path,
+          headers,
+          agent: false
+        },
+        (res) => {
+          res.resume()
+          res.on('end', () => resolve(res.statusCode!))
+        }
+      )
+      req.on('error', reject)
+      req.end()
+    })
 
   beforeAll(async () => {
     const keys = await new Promise<pem.CertificateCreationResult>(
@@ -44,6 +64,7 @@ describe('Node environment proxy transport', () => {
     certificate = keys.certificate
     const handleOrigin: http.RequestListener = (req, res) => {
       originHeaders.push(req.headers)
+      originPaths.push(req.url!)
       if (req.url === '/redirect-secure')
         res.writeHead(302, { location: `${secureUrl}/end` }).end()
       else if (req.url === '/redirect-other')
@@ -71,23 +92,57 @@ describe('Node environment proxy transport', () => {
       await new Promise<void>((resolve) =>
         server.listen(0, '127.0.0.1', resolve)
       )
-    originUrl = `http://127.0.0.1:${(origin.address() as net.AddressInfo).port}`
-    otherUrl = `http://127.0.0.1:${(other.address() as net.AddressInfo).port}`
-    secureUrl = `https://localhost:${(secureOrigin.address() as net.AddressInfo).port}`
+    const originPort = (origin.address() as net.AddressInfo).port
+    const otherPort = (other.address() as net.AddressInfo).port
+    const securePort = (secureOrigin.address() as net.AddressInfo).port
+    originUrl = `http://127.0.0.1:${originPort}`
+    otherUrl = `http://127.0.0.1:${otherPort}`
+    secureUrl = `https://localhost:${securePort}`
     proxy = http.createServer((req, res) => {
       forwarded.push({
         url: req.url!,
         auth: req.headers['proxy-authorization']
       })
-      const target = new URL(req.url!)
-      // Refuse any non-loopback destination; tests never touch production.
-      if (target.hostname !== '127.0.0.1') return void res.writeHead(403).end()
+      // Accept only absolute-form HTTP URLs for the two fixture origins. Never
+      // pass the caller's URL to http.request: the path is not an authority.
+      let target: URL
+      const rawTarget = req.url || ''
+      // Reject whitespace/control characters and non-ASCII request targets.
+      // Otherwise URL parsing or http.request can normalize or throw on them.
+      if (/[^\x21-\x7e]/.test(rawTarget)) return void res.writeHead(403).end()
+      const authority = /^http:\/\/127\.0\.0\.1:\d+(?=[/?]|$)/.exec(rawTarget)
+      try {
+        if (!authority) return void res.writeHead(403).end()
+        target = new URL(rawTarget)
+      } catch {
+        return void res.writeHead(403).end()
+      }
+      const port = Number(target.port)
+      if (
+        target.protocol !== 'http:' ||
+        target.hostname !== '127.0.0.1' ||
+        target.username ||
+        target.password ||
+        rawTarget.includes('#') ||
+        (port !== originPort && port !== otherPort)
+      )
+        return void res.writeHead(403).end()
+      const suffix = rawTarget.slice(authority[0].length)
+      const path = !suffix || suffix.startsWith('?') ? `/${suffix}` : suffix
       const headers = { ...req.headers }
       delete headers['proxy-authorization']
       delete headers['proxy-connection']
       const upstream = http.request(
-        target,
-        { method: req.method, headers, agent: false },
+        {
+          hostname: '127.0.0.1',
+          // Only pre-established fixture ports, never the parsed input port.
+          port: port === originPort ? originPort : otherPort,
+          // A raw path keeps // and dot segments without re-parsing authority.
+          path,
+          method: req.method,
+          headers,
+          agent: false
+        },
         (upstreamRes) => {
           res.writeHead(upstreamRes.statusCode!, upstreamRes.headers)
           upstreamRes.pipe(res)
@@ -98,10 +153,12 @@ describe('Node environment proxy transport', () => {
     })
     proxy.on('connect', (req, client, head) => {
       tunnels.push({ url: req.url!, auth: req.headers['proxy-authorization'] })
-      const [host, port] = req.url!.split(':')
-      if (host !== 'localhost' && host !== '127.0.0.1')
+      if (
+        req.url !== `localhost:${securePort}` &&
+        req.url !== `127.0.0.1:${securePort}`
+      )
         return void client.destroy()
-      const upstream = net.connect(Number(port), '127.0.0.1', () => {
+      const upstream = net.connect(securePort, '127.0.0.1', () => {
         client.write('HTTP/1.1 200 Connection Established\r\n\r\n')
         if (head.length) upstream.write(head)
         client.pipe(upstream).pipe(client)
@@ -121,6 +178,7 @@ describe('Node environment proxy transport', () => {
     forwarded = []
     tunnels = []
     originHeaders = []
+    originPaths = []
     for (const key of proxyKeys) {
       originalEnv[key] = process.env[key]
       delete process.env[key]
@@ -146,6 +204,141 @@ describe('Node environment proxy transport', () => {
           )
       )
     )
+  })
+
+  it('rejects a forward target on an unlisted loopback port', async () => {
+    let hits = 0
+    const canary = http.createServer((_req, res) => {
+      hits++
+      res.end('canary')
+    })
+    await new Promise<void>((resolve) => canary.listen(0, '127.0.0.1', resolve))
+    const canaryPort = (canary.address() as net.AddressInfo).port
+    try {
+      const targets = [
+        `http://127.0.0.1:${canaryPort}/escape`,
+        `//127.0.0.1:${canaryPort}/escape`,
+        `http://localhost:${canaryPort}/escape`,
+        `http://127.0.0.1:${new URL(originUrl).port}@127.0.0.1:${canaryPort}/escape`
+      ]
+      for (const target of targets) {
+        const status = await requestProxy(target)
+        expect({ target, status }).toEqual({ target, status: 403 })
+      }
+      expect(hits).toBe(0)
+    } finally {
+      canary.closeAllConnections()
+      await new Promise<void>((resolve) => canary.close(() => resolve()))
+    }
+  })
+
+  it('rejects a CONNECT target on an unlisted loopback port', async () => {
+    let connections = 0
+    const canary = net.createServer((socket) => {
+      connections++
+      socket.destroy()
+    })
+    await new Promise<void>((resolve) => canary.listen(0, '127.0.0.1', resolve))
+    const canaryPort = (canary.address() as net.AddressInfo).port
+    const securePort = new URL(secureUrl).port
+    try {
+      for (const target of [
+        `127.0.0.1:${canaryPort}`,
+        `localhost:${canaryPort}`,
+        `localhost:${securePort}:123`,
+        `localhost:${securePort}@127.0.0.1:${canaryPort}`
+      ]) {
+        const result = await new Promise<string>((resolve, reject) => {
+          const socket = net.connect(
+            (proxy.address() as net.AddressInfo).port,
+            '127.0.0.1'
+          )
+          let received = ''
+          socket.on('connect', () =>
+            socket.write(
+              `CONNECT ${target} HTTP/1.1\r\nHost: localhost\r\n\r\n`
+            )
+          )
+          socket.on('data', (data) => {
+            received += data.toString()
+            socket.destroy()
+          })
+          socket.on('close', () => resolve(received))
+          socket.on('error', reject)
+        })
+        expect({
+          target,
+          established: result.includes('200 Connection Established')
+        }).toEqual({
+          target,
+          established: false
+        })
+      }
+      expect(connections).toBe(0)
+    } finally {
+      await new Promise<void>((resolve) => canary.close(() => resolve()))
+    }
+  })
+
+  it('rejects malformed, non-HTTP and deceptive proxy targets', async () => {
+    const port = new URL(originUrl).port
+    const targets = [
+      '/relative',
+      `//127.0.0.1:${port}/escape`,
+      'http://[',
+      'http://127.0.0.1:99999/escape',
+      `https://127.0.0.1:${port}/escape`,
+      `http://127.0.0.1:${new URL(secureUrl).port}/escape`,
+      `http://localhost:${port}/escape`,
+      `http://127.0.0.2:${port}/escape`,
+      `http://127.0.0.1:${port}@127.0.0.1:${port}/escape`,
+      `http://127.0.0.1:${port}\\@127.0.0.1/escape`,
+      `http://127.0.0.1:${port}#fragment`,
+      'http://127.0.0.1/escape'
+    ]
+    for (const path of targets) {
+      const status = await requestProxy(path, { host: `127.0.0.1:${port}` })
+      expect({ path, rejected: status === 403 || status === 400 }).toEqual({
+        path,
+        rejected: true
+      })
+    }
+    expect(originPaths).toEqual([])
+  })
+
+  it('preserves the exact path and query at either fixture origin', async () => {
+    const path = '/a/../b//nested?x=%2F&&empty=&next=//attacker.invalid'
+    for (const url of [originUrl, otherUrl]) {
+      const status = await requestProxy(`${url}${path}`)
+      expect(status).toBe(200)
+    }
+    expect(await requestProxy(`${originUrl}?`)).toBe(200)
+    expect(await requestProxy(otherUrl)).toBe(200)
+    expect(originPaths).toEqual([path, path, '/?', '/'])
+  })
+
+  it('keeps a double-slash path on the selected origin, not its authority', async () => {
+    let hits = 0
+    const canary = http.createServer((_req, res) => {
+      hits++
+      res.end('canary')
+    })
+    await new Promise<void>((resolve) => canary.listen(0, '127.0.0.1', resolve))
+    const canaryPort = (canary.address() as net.AddressInfo).port
+    const path = `//127.0.0.1:${canaryPort}/escape?x=1`
+    try {
+      // A forged Host header and a network-path reference must not redirect
+      // the socket to the canary.
+      const status = await requestProxy(`${originUrl}${path}`, {
+        host: `127.0.0.1:${canaryPort}`
+      })
+      expect(status).toBe(200)
+      expect(originPaths).toEqual([path])
+      expect(hits).toBe(0)
+    } finally {
+      canary.closeAllConnections()
+      await new Promise<void>((resolve) => canary.close(() => resolve()))
+    }
   })
 
   it('forwards HTTP requests through HTTP_PROXY', async () => {

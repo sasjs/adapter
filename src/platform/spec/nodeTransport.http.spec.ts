@@ -1,6 +1,7 @@
 import { createServer, Server } from 'node:http'
 import { AddressInfo } from 'node:net'
 import { createReadStream } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
 import { createCookieJar, createNodeFormData } from '..'
@@ -587,9 +588,7 @@ describe('Node HTTP redirect transport', () => {
     const form = createNodeFormData()
     form.append(
       'file',
-      createReadStream(
-        join(process.env.TMPDIR!, `missing-${process.pid}-${Date.now()}`)
-      )
+      createReadStream(join(tmpdir(), `missing-${process.pid}-${Date.now()}`))
     )
     const client = createHttpClient(baseUrl)
     await expect(
