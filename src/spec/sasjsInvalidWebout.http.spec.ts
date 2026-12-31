@@ -72,6 +72,40 @@ describe('SASjs Server request history', () => {
     ])
   })
 
+  it('orders newer requests first even when timestamps fall in the same millisecond', async () => {
+    const fixed = new Date('2026-12-31T00:00:00.000Z')
+    const nowSpy = jest
+      .spyOn(globalThis, 'Date')
+      .mockImplementation(() => fixed as any)
+    try {
+      const adapter = new SASjs({
+        serverUrl: base,
+        serverType: ServerType.Sasjs,
+        appLoc: '/Public/app',
+        debug: true,
+        requestHistoryLimit: 2
+      })
+      webout = '{"ok":true}'
+      await adapter.request('services/first', null)
+      webout = '{"broken":'
+      await expect(
+        adapter.request('services/broken', null)
+      ).rejects.toBeDefined()
+      webout = '{"ok":true}'
+      await adapter.request('services/last', null)
+
+      expect(adapter.getSasRequests()).toEqual([
+        expect.objectContaining({ serviceLink: 'services/last', logFile: log }),
+        expect.objectContaining({
+          serviceLink: 'services/broken',
+          logFile: log
+        })
+      ])
+    } finally {
+      nowSpy.mockRestore()
+    }
+  })
+
   it('records the log from an empty webout once while rejecting the job', async () => {
     webout = ''
     const adapter = new SASjs({

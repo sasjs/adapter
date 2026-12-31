@@ -874,7 +874,7 @@ export default class SASjsBase {
    * @returns SASjsRequest[]
    */
   public getSasRequests() {
-    const requests = [...this.requestClient!.getRequests()]
+    const requests = [...this.requestClient!.getRequests()].reverse()
     const sortedRequests = requests.sort(compareTimestamps)
     return sortedRequests
   }
