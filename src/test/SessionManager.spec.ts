@@ -1,12 +1,15 @@
 import { SessionManager } from '../SessionManager'
 import { RequestClient } from '../request/RequestClient'
 import * as dotenv from 'dotenv'
-import axios from 'axios'
 import { Logger, LogLevel } from '@sasjs/utils/logger'
 import { Session, SessionState, Context } from '../types'
+import { createMockHttpTransport } from './utils/mockHttpTransport'
 
-jest.mock('axios')
-const mockedAxios = axios as jest.Mocked<typeof axios>
+const mockedHttp = createMockHttpTransport()
+jest.mock('../utils/createHttpClient', () => ({
+  ...jest.requireActual('../utils/createHttpClient'),
+  createHttpClient: jest.fn(() => mockedHttp)
+}))
 const requestClient = new (<jest.Mock<RequestClient>>RequestClient)()
 
 describe('SessionManager', () => {
@@ -63,7 +66,7 @@ describe('SessionManager', () => {
         version: 1
       }
 
-      mockedAxios.get.mockImplementation(() =>
+      mockedHttp.get.mockImplementation(() =>
         Promise.resolve({ data: sampleResponse })
       )
 
@@ -128,7 +131,7 @@ describe('SessionManager', () => {
       const requestAttemptLimit = 10
       const sessionState = 'idle'
 
-      mockedAxios.get.mockImplementation(() => {
+      mockedHttp.get.mockImplementation(() => {
         requestAttempt += 1
 
         if (requestAttempt >= requestAttemptLimit) {
@@ -148,7 +151,7 @@ describe('SessionManager', () => {
 
       const sessionStateUrl = process.env.SERVER_URL + session.stateUrl
 
-      expect(mockedAxios.get).toHaveBeenCalledTimes(requestAttemptLimit)
+      expect(mockedHttp.get).toHaveBeenCalledTimes(requestAttemptLimit)
       expect((process as any).logger.info).toHaveBeenCalledTimes(3)
       expect((process as any).logger.info).toHaveBeenNthCalledWith(
         1,
@@ -168,7 +171,7 @@ describe('SessionManager', () => {
       const customSession = JSON.parse(JSON.stringify(session))
       customSession.stateUrl = ''
 
-      mockedAxios.get.mockImplementation(() =>
+      mockedHttp.get.mockImplementation(() =>
         Promise.resolve({ data: customSession.state, status: 200 })
       )
 
@@ -182,7 +185,7 @@ describe('SessionManager', () => {
       const sessionStatusError = `Getting session status timed out after 60 seconds. Request failed with status code ${gettingSessionStatus}`
       const sessionStateUrl = process.env.SERVER_URL + session.stateUrl
 
-      mockedAxios.get.mockImplementation(() =>
+      mockedHttp.get.mockImplementation(() =>
         Promise.reject({
           response: {
             status: gettingSessionStatus,
@@ -204,7 +207,7 @@ describe('SessionManager', () => {
       const customSession = JSON.parse(JSON.stringify(session))
       customSession.state = 'completed'
 
-      mockedAxios.get.mockImplementation(() =>
+      mockedHttp.get.mockImplementation(() =>
         Promise.resolve({ data: customSession.state, status: 200 })
       )
 

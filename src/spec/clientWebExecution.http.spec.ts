@@ -1,5 +1,3 @@
-jest.unmock('axios')
-
 import { createServer, Server } from 'http'
 import { AddressInfo } from 'net'
 import { ServerType } from '@sasjs/utils/types'

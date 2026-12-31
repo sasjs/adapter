@@ -127,19 +127,23 @@ const browserConfig = {
         'browser-shims',
         'utils-file.js'
       ),
-      'axios-cookiejar-support': path.resolve(
-        __dirname,
-        'browser-shims',
-        'axios-cookiejar-support.js'
-      ),
       'form-data': path.resolve(__dirname, 'browser-shims', 'form-data.js'),
+      'proxy-from-env': false,
+      'http-proxy-agent': false,
+      'https-proxy-agent': false,
+      http: path.resolve(__dirname, 'browser-shims', 'https.js'),
       https: path.resolve(__dirname, 'browser-shims', 'https.js'),
       path: path.resolve(__dirname, 'browser-shims', 'path.js'),
       'tough-cookie': path.resolve(__dirname, 'browser-shims', 'tough-cookie.js'),
-      util: path.resolve(__dirname, 'browser-shims', 'util.js')
+      util: path.resolve(__dirname, 'browser-shims', 'util.js'),
+      zlib: path.resolve(__dirname, 'browser-shims', 'https.js')
     }
   },
-  plugins: [...defaultPlugins, new NoDynamicCodeEvaluation()]
+  plugins: [
+    ...defaultPlugins,
+    new webpack.optimize.LimitChunkCountPlugin({ maxChunks: 1 }),
+    new NoDynamicCodeEvaluation()
+  ]
 }
 
 module.exports = [browserConfig]

@@ -1,10 +1,10 @@
-import { AxiosResponse } from 'axios'
+import { HttpResponse } from '../../../types'
 import { throwIfError } from '../../../request/RequestClient'
 import { LoginRequiredError } from '../LoginRequiredError'
 import { RefreshTokenRejectedError } from '../RefreshTokenRejectedError'
 
 const response = (status: number, url: string, data: any = 'Unauthorized') =>
-  ({ status, data, config: { url } }) as unknown as AxiosResponse
+  ({ status, data, config: { url } }) as unknown as HttpResponse
 
 /**
  * A 401 means different things on different routes, and the adapter used to

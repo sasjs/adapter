@@ -1,6 +1,5 @@
 import { SASJS_LOGS_SEPARATOR, SasjsRequestClient } from '../SasjsRequestClient'
-import { SasjsParsedResponse } from '../../types'
-import { AxiosRequestHeaders, AxiosResponse } from 'axios'
+import { HttpResponse, SasjsParsedResponse } from '../../types'
 
 describe('SasjsRequestClient', () => {
   const requestClient = new SasjsRequestClient('')
@@ -29,7 +28,7 @@ NOTE: SAS initialization used:
   describe('parseResponse', () => {})
 
   it('should parse response with 1 log', () => {
-    const response: AxiosResponse<any> = {
+    const response: HttpResponse<any> = {
       data: `${webout}
 ${SASJS_LOGS_SEPARATOR}
 ${log}
@@ -38,7 +37,7 @@ ${SASJS_LOGS_SEPARATOR}`,
       statusText: 'ok',
       headers: { etag },
       config: {
-        headers: {} as AxiosRequestHeaders
+        headers: {}
       }
     }
 
@@ -58,7 +57,7 @@ ${log}
   })
 
   it('should parse response with 1 log and printOutput', () => {
-    const response: AxiosResponse<any> = {
+    const response: HttpResponse<any> = {
       data: `${webout}
 ${SASJS_LOGS_SEPARATOR}
 ${log}
@@ -68,7 +67,7 @@ ${printOutput}`,
       statusText: 'ok',
       headers: { etag },
       config: {
-        headers: {} as AxiosRequestHeaders
+        headers: {}
       }
     }
 
@@ -96,7 +95,7 @@ ${log}
 ${SASJS_LOGS_SEPARATOR}
 root log end`
 
-    const response: AxiosResponse<any> = {
+    const response: HttpResponse<any> = {
       data: `${webout}
 ${SASJS_LOGS_SEPARATOR}
 ${logWithNestedLog}
@@ -105,7 +104,7 @@ ${SASJS_LOGS_SEPARATOR}`,
       statusText: 'ok',
       headers: { etag },
       config: {
-        headers: {} as AxiosRequestHeaders
+        headers: {}
       }
     }
 
@@ -136,7 +135,7 @@ log with indentation
 some SAS code containing ${SASJS_LOGS_SEPARATOR}
 root log end`
 
-    const response: AxiosResponse<any> = {
+    const response: HttpResponse<any> = {
       data: `${webout}
 ${SASJS_LOGS_SEPARATOR}
 ${logWithNestedLog}
@@ -146,7 +145,7 @@ ${printOutput}`,
       statusText: 'ok',
       headers: { etag },
       config: {
-        headers: {} as AxiosRequestHeaders
+        headers: {}
       }
     }
 

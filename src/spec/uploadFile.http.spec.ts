@@ -1,5 +1,3 @@
-jest.unmock('axios')
-
 import {
   createServer,
   IncomingHttpHeaders,

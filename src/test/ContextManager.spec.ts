@@ -1,9 +1,12 @@
 import { ContextManager } from '../ContextManager'
 import { RequestClient } from '../request/RequestClient'
 import * as dotenv from 'dotenv'
-import axios from 'axios'
-jest.mock('axios')
-const mockedAxios = axios as jest.Mocked<typeof axios>
+import { createMockHttpTransport } from './utils/mockHttpTransport'
+const mockedHttp = createMockHttpTransport()
+jest.mock('../utils/createHttpClient', () => ({
+  ...jest.requireActual('../utils/createHttpClient'),
+  createHttpClient: jest.fn(() => mockedHttp)
+}))
 
 describe('ContextManager', () => {
   dotenv.config()
@@ -39,7 +42,7 @@ describe('ContextManager', () => {
         items: [sampleComputeContext]
       }
 
-      mockedAxios.get.mockImplementation(() =>
+      mockedHttp.get.mockImplementation(() =>
         Promise.resolve({ data: sampleResponse })
       )
 
@@ -63,7 +66,7 @@ describe('ContextManager', () => {
         items: [sampleComputeContext]
       }
 
-      mockedAxios.get.mockImplementation(() =>
+      mockedHttp.get.mockImplementation(() =>
         Promise.resolve({ data: sampleResponse })
       )
 
@@ -115,7 +118,7 @@ describe('ContextManager', () => {
         items: [sampleComputeContext]
       }
 
-      mockedAxios.get.mockImplementation(() =>
+      mockedHttp.get.mockImplementation(() =>
         Promise.resolve({ data: sampleResponse })
       )
 
@@ -156,11 +159,11 @@ describe('ContextManager', () => {
         items: [sampleNewComputeContext]
       }
 
-      mockedAxios.get.mockImplementation(() =>
+      mockedHttp.get.mockImplementation(() =>
         Promise.resolve({ data: sampleResponseExistingComputeContexts })
       )
 
-      mockedAxios.post.mockImplementation(() =>
+      mockedHttp.post.mockImplementation(() =>
         Promise.resolve({ data: sampleResponseCreatedComputeContext })
       )
 
@@ -209,11 +212,11 @@ describe('ContextManager', () => {
         items: [sampleNewComputeContext]
       }
 
-      mockedAxios.get.mockImplementation(() =>
+      mockedHttp.get.mockImplementation(() =>
         Promise.resolve({ data: sampleResponseExistingComputeContexts })
       )
 
-      mockedAxios.post.mockImplementation(() =>
+      mockedHttp.post.mockImplementation(() =>
         Promise.resolve({ data: sampleResponseCreatedComputeContext })
       )
 
@@ -273,14 +276,14 @@ describe('ContextManager', () => {
         items: [sampleNewComputeContext]
       }
 
-      mockedAxios.get
+      mockedHttp.get
         .mockImplementationOnce(() =>
           Promise.resolve({ data: sampleResponseExistingComputeContexts })
         )
         .mockImplementationOnce(() =>
           Promise.resolve({ data: sampleResponseCreatedLauncherContext })
         )
-      mockedAxios.post.mockImplementation(() =>
+      mockedHttp.post.mockImplementation(() =>
         Promise.resolve({ data: sampleResponseCreatedComputeContext })
       )
 
@@ -337,7 +340,7 @@ describe('ContextManager', () => {
         items: [sampleLauncherContext]
       }
 
-      mockedAxios.get.mockImplementation(() =>
+      mockedHttp.get.mockImplementation(() =>
         Promise.resolve({ data: sampleResponse })
       )
 
@@ -373,11 +376,11 @@ describe('ContextManager', () => {
         items: [sampleNewLauncherContext]
       }
 
-      mockedAxios.get.mockImplementation(() =>
+      mockedHttp.get.mockImplementation(() =>
         Promise.resolve({ data: sampleResponseExistingLauncherContext })
       )
 
-      mockedAxios.post.mockImplementation(() =>
+      mockedHttp.post.mockImplementation(() =>
         Promise.resolve({ data: sampleResponseCreatedLauncherContext })
       )
 
@@ -444,7 +447,7 @@ describe('ContextManager', () => {
         items: [sampleComputeContext]
       }
 
-      mockedAxios.put.mockImplementation(() =>
+      mockedHttp.put.mockImplementation(() =>
         Promise.resolve({ data: sampleResponseGetComputeContextByName })
       )
 
@@ -473,7 +476,7 @@ describe('ContextManager', () => {
         items: [sampleComputeContext]
       }
 
-      mockedAxios.get.mockImplementation(() =>
+      mockedHttp.get.mockImplementation(() =>
         Promise.resolve({ data: sampleResponse })
       )
 
@@ -508,7 +511,7 @@ describe('ContextManager', () => {
         items: [sampleComputeContext]
       }
 
-      mockedAxios.get.mockImplementation(() =>
+      mockedHttp.get.mockImplementation(() =>
         Promise.resolve({ data: sampleResponse })
       )
 
@@ -569,11 +572,11 @@ describe('ContextManager', () => {
         items: [sampleComputeContext]
       }
 
-      mockedAxios.get.mockImplementation(() =>
+      mockedHttp.get.mockImplementation(() =>
         Promise.resolve({ data: sampleResponseGetComputeContextByName })
       )
 
-      mockedAxios.delete.mockImplementation(() =>
+      mockedHttp.delete.mockImplementation(() =>
         Promise.resolve({ data: sampleResponseDeletedContext })
       )
 

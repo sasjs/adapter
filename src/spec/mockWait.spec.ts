@@ -1,13 +1,14 @@
 /** @jest-environment jsdom */
-import axios, { AxiosHeaders, InternalAxiosRequestConfig } from 'axios'
-import { waitForMockReadiness } from '../request/mockReadiness'
-
-jest.unmock('axios')
+import {
+  resolveRequestUrl,
+  waitForMockReadiness
+} from '../request/mockReadiness'
+import { HttpRequestConfig } from '../types'
 
 const config = (
-  overrides: Partial<InternalAxiosRequestConfig> = {}
-): InternalAxiosRequestConfig => ({
-  headers: new AxiosHeaders(),
+  overrides: Partial<HttpRequestConfig> = {}
+): HttpRequestConfig => ({
+  headers: {},
   url: '/demo/resource',
   ...overrides
 })
@@ -74,30 +75,29 @@ describe('mock readiness wait', () => {
     { baseURL: `${location.origin}/outside`, url: '/resource', gated: false },
     { url: '/demo/../outside', gated: false },
     { url: '/demo/resource?x=/outside', gated: true }
-  ])('matches Axios URL resolution for $url', async ({ gated, ...options }) => {
+  ])('matches URL resolution for $url', async ({ gated, ...options }) => {
     await expect(
       waitForMockReadiness(ready(Promise.resolve()), config(options))
     ).resolves.toBe(gated ? true : undefined)
   })
 
-  it('removes cancel-token listeners and ignores readiness after cancellation', async () => {
+  it('removes abort listeners and ignores readiness after cancellation', async () => {
     let release!: (value: unknown) => void
     const host = new Promise<unknown>((resolve) => {
       release = resolve
     })
-    const source = axios.CancelToken.source()
-    const unsubscribe = jest.spyOn(source.token, 'unsubscribe')
+    const controller = new AbortController()
+    const remove = jest.spyOn(controller.signal, 'removeEventListener')
     const pending = waitForMockReadiness(
       ready(host),
-      config({ cancelToken: source.token, timeout: 500 })
+      config({ signal: controller.signal, timeout: 500 })
     )
     const rejected = expect(pending).rejects.toMatchObject({
-      code: 'ERR_CANCELED',
-      message: 'stop'
+      code: 'ERR_CANCELED'
     })
-    source.cancel('stop')
+    controller.abort()
     await rejected
-    expect(unsubscribe).toHaveBeenCalledTimes(1)
+    expect(remove).toHaveBeenCalledTimes(1)
     release({ error: 'late failure' })
     await Promise.resolve()
   })
@@ -197,7 +197,7 @@ describe('mock readiness wait', () => {
       waitForMockReadiness(ready(Promise.resolve()), request)
     ).resolves.toBe(true)
     expect(serialize).not.toHaveBeenCalled()
-    expect(axios.getUri(request)).toContain('key=value')
+    expect(resolveRequestUrl(request)).toContain('key=value')
     expect(serialize).toHaveBeenCalledTimes(1)
   })
 })

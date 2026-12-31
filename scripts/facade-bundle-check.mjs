@@ -187,8 +187,8 @@ try {
   fs.mkdirSync(scope, { recursive: true })
   fs.cpSync(buildRoot, path.join(scope, 'adapter'), { recursive: true })
 
-  // Link third-party deps so webpack resolves axios and @sasjs/utils from repoRoot
-  for (const dep of ['axios', '@sasjs/utils']) {
+  // Link third-party deps so webpack resolves @sasjs/utils from repoRoot
+  for (const dep of ['@sasjs/utils']) {
     const srcDep = path.join(repoRoot, 'node_modules', dep)
     const dstDep = path.join(work, 'node_modules', dep)
     fs.mkdirSync(path.dirname(dstDep), { recursive: true })
@@ -249,6 +249,11 @@ try {
     const bundleBytes = fs.readFileSync(bundleFile)
     const bundleText = bundleBytes.toString('utf8')
     const gzipBytes = gzipSync(bundleBytes).length
+    const asyncFiles = fs.readdirSync(subOut)
+      .filter((file) => file.endsWith('.js') && file !== `${name}.js`)
+    const asyncBytes = asyncFiles.reduce(
+      (sum, file) => sum + fs.statSync(path.join(subOut, file)).size, 0
+    )
 
     const rawModules = (info.modules || []).flatMap((m) =>
       m.modules ? m.modules : [m]
@@ -268,7 +273,6 @@ try {
         .reduce((s, m) => s + (m.size || 0), 0)
 
     const adapterRaw = sumPrefix(/@sasjs[/\\]adapter[/\\]/)
-    const axiosRaw = sumPrefix(/node_modules[/\\]axios[/\\]/)
     const utilsRaw = sumPrefix(/@sasjs[/\\]utils[/\\]/)
 
     // Assert forbidden platform modules & class/error markers are absent from bundle
@@ -321,8 +325,9 @@ try {
     singleResults[name] = {
       emitted: bundleBytes.length,
       gzip: gzipBytes,
+      asyncFiles: asyncFiles.length,
+      asyncBytes,
       adapterRaw,
-      axiosRaw,
       utilsRaw
     }
   }
@@ -355,12 +360,12 @@ try {
 
   console.log('\nWebpack production consumer bundles (browser condition, minified):')
   console.log(
-    '  entry    | emitted B | gzip B  | adapter raw B | axios raw B | utils raw B'
+    '  entry    | initial B | gzip B  | async files | async total B | adapter raw B | utils raw B'
   )
   for (const name of ['root', 'viya', 'sas9', 'server']) {
     const r = singleResults[name]
     console.log(
-      `  ${name.padEnd(8)} | ${String(r.emitted).padStart(9)} | ${String(r.gzip).padStart(7)} | ${String(r.adapterRaw).padStart(13)} | ${String(r.axiosRaw).padStart(11)} | ${String(r.utilsRaw).padStart(11)}`
+      `  ${name.padEnd(8)} | ${String(r.emitted).padStart(9)} | ${String(r.gzip).padStart(7)} | ${String(r.asyncFiles).padStart(11)} | ${String(r.asyncBytes).padStart(13)} | ${String(r.adapterRaw).padStart(13)} | ${String(r.utilsRaw).padStart(11)}`
     )
   }
 

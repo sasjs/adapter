@@ -137,6 +137,9 @@ assert.equal(typeof require('@sasjs/adapter/server').SASjsApiClient, 'function')
 assert.equal(typeof require('@sasjs/adapter/job-execution').WebJobExecutor, 'function')
 assert.equal(typeof require('@sasjs/adapter/apiBasePath').apiBasePrefix, 'function')
 assert.equal(typeof require('@sasjs/adapter/request/RequestClient').RequestClient, 'function')
+const viyaPlatform = require('@sasjs/adapter/entries/viyaPlatform')
+assert.equal(typeof viyaPlatform.deployViyaServicePack, 'function')
+assert.equal(typeof viyaPlatform.createViyaFoldersAndServices, 'function')
 require('@sasjs/adapter/package.json')
 `
     },
@@ -152,6 +155,9 @@ import SASjsSas9, { SAS9ApiClient as Sas9Entry } from '@sasjs/adapter/sas9'
 import SASjsServer, { SASjsApiClient as ServerEntry } from '@sasjs/adapter/server'
 import { apiBasePrefix } from '@sasjs/adapter/apiBasePath'
 import { RequestClient } from '@sasjs/adapter/request/RequestClient'
+import { deployViyaServicePack, createViyaFoldersAndServices } from '@sasjs/adapter/entries/viyaPlatform'
+assert.equal(typeof deployViyaServicePack, 'function')
+assert.equal(typeof createViyaFoldersAndServices, 'function')
 assert.equal(typeof SASjs, 'function')
 assert.equal(typeof SASjsViya, 'function')
 assert.equal(typeof SASjsSas9, 'function')

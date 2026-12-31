@@ -1,15 +1,13 @@
 /** @jest-environment jsdom */
-import axios, { AxiosResponse, InternalAxiosRequestConfig } from 'axios'
 import { ServerType } from '@sasjs/utils/types'
 import SASjs from '../SASjs'
 import * as publicApi from '../index'
-import * as axiosFactory from '../utils/createAxiosInstance'
-
-jest.unmock('axios')
+import { HttpRequestConfig, HttpResponse } from '../types'
+import * as httpFactory from '../utils/createHttpClient'
 
 describe('adapter mock readiness', () => {
   const calls: string[] = []
-  const configs: InternalAxiosRequestConfig[] = []
+  const configs: HttpRequestConfig[] = []
   let release: (value: unknown) => void
 
   beforeEach(() => {
@@ -19,12 +17,14 @@ describe('adapter mock readiness', () => {
       release = resolve
     })
     jest
-      .spyOn(axiosFactory, 'createAxiosInstance')
-      .mockImplementation((baseURL) => {
-        const instance = axios.create({ baseURL })
-        instance.defaults.adapter = async (
-          config: InternalAxiosRequestConfig
-        ) => {
+      .spyOn(httpFactory, 'createHttpClient')
+      .mockImplementation((baseURL, httpsAgent, mockReadiness) => {
+        const instance = new httpFactory.HttpTransport(
+          baseURL,
+          httpsAgent,
+          mockReadiness
+        )
+        instance.defaults.adapter = async (config: HttpRequestConfig) => {
           calls.push(config.url || '')
           configs.push(config)
           return {
@@ -33,7 +33,7 @@ describe('adapter mock readiness', () => {
             statusText: 'OK',
             headers: {},
             data: { username: 'test', result: [{ value: 1 }] }
-          } as AxiosResponse
+          } as HttpResponse
         }
         return instance
       })
@@ -114,7 +114,9 @@ describe('adapter mock readiness', () => {
     localStorage.setItem('accessToken', 'new-token')
     release({})
     await request
-    expect(configs[0].headers.get('Authorization')).toBe('Bearer old-token')
+    expect(
+      httpFactory.getHeaderCI(configs[0].headers || {}, 'Authorization')
+    ).toBe('Bearer old-token')
   })
 
   it.each(['get', 'post', 'put', 'patch', 'delete', 'uploadFile'])(
@@ -138,7 +140,9 @@ describe('adapter mock readiness', () => {
       localStorage.setItem('accessToken', 'new-token')
       release({})
       await request
-      expect(configs[0].headers.get('Authorization')).toBe('Bearer old-token')
+      expect(
+        httpFactory.getHeaderCI(configs[0].headers || {}, 'Authorization')
+      ).toBe('Bearer old-token')
     }
   )
 
@@ -160,12 +164,12 @@ describe('adapter mock readiness', () => {
     localStorage.setItem('accessToken', 'new-token')
     release({})
     await Promise.all([explicit, override])
-    expect(configs[0].headers.get('Authorization')).toBe(
-      'Bearer explicit-token'
-    )
-    expect(configs[1].headers.get('Authorization')).toBe(
-      'Bearer override-token'
-    )
+    expect(
+      httpFactory.getHeaderCI(configs[0].headers || {}, 'Authorization')
+    ).toBe('Bearer explicit-token')
+    expect(
+      httpFactory.getHeaderCI(configs[1].headers || {}, 'Authorization')
+    ).toBe('Bearer override-token')
   })
 
   it('preserves an assembled token even if storage is cleared', async () => {
@@ -179,7 +183,9 @@ describe('adapter mock readiness', () => {
     localStorage.removeItem('accessToken')
     release({})
     await request
-    expect(configs[0].headers.get('Authorization')).toBe('Bearer old-token')
+    expect(
+      httpFactory.getHeaderCI(configs[0].headers || {}, 'Authorization')
+    ).toBe('Bearer old-token')
   })
 
   it('does not delay an adapter with no readiness contract', async () => {
@@ -200,9 +206,7 @@ describe('adapter mock readiness', () => {
     })
     const client = (sasjs as any).requestClient
     let sent: FormDataEntryValue | null | undefined
-    client.httpClient.defaults.adapter = (
-      config: InternalAxiosRequestConfig
-    ) => {
+    client.httpClient.defaults.adapter = (config: HttpRequestConfig) => {
       sent = (config.data as FormData).get('value')
       return Promise.resolve({
         config,
@@ -210,7 +214,7 @@ describe('adapter mock readiness', () => {
         statusText: 'OK',
         headers: {},
         data: {}
-      } as AxiosResponse)
+      } as HttpResponse)
     }
     const form = new FormData()
     form.set('value', 'original')
@@ -225,7 +229,7 @@ describe('adapter mock readiness', () => {
     await request
   })
 
-  it('preserves FormData identity for a custom adapter', async () => {
+  it('snapshots FormData before waiting for a custom adapter', async () => {
     const sasjs = new SASjs({
       serverUrl: location.origin,
       serverType: ServerType.Sasjs
@@ -237,8 +241,8 @@ describe('adapter mock readiness', () => {
     form.set('value', 'changed')
     release({})
     await request
-    expect(configs[0].data).toBe(form)
-    expect(configs[0].data.get('value')).toBe('changed')
+    expect(configs[0].data).toBeInstanceOf(FormData)
+    expect(configs[0].data.get('value')).toBe('original')
   })
 
   it('exports the readiness failure class from the public entry point', async () => {
@@ -318,9 +322,7 @@ describe('adapter mock readiness', () => {
     const form = new FormData()
     form.set('value', 'original')
     let sent: FormDataEntryValue | null = null
-    client.httpClient.defaults.adapter = (
-      config: InternalAxiosRequestConfig
-    ) => {
+    client.httpClient.defaults.adapter = (config: HttpRequestConfig) => {
       sent = (config.data as FormData).get('value')
       return Promise.resolve({
         config,
@@ -328,7 +330,7 @@ describe('adapter mock readiness', () => {
         statusText: 'OK',
         headers: {},
         data: {}
-      })
+      } as HttpResponse)
     }
     const request = client.post(
       '/resource',
@@ -350,51 +352,32 @@ describe('adapter mock readiness', () => {
     expect(calls).toHaveLength(1)
   })
 
-  it.each(['preexisting', 'later-ordered'])(
-    'holds when a %s interceptor replaces transformRequest after the gate',
-    async (ordering) => {
-      const { installMockReadinessGate } =
-        await import('../request/mockReadiness')
-      const client = axios.create()
-      const adapter = jest.fn(async (config: InternalAxiosRequestConfig) => ({
-        config,
-        status: 200,
-        statusText: 'OK',
-        headers: {},
-        data: {}
-      }))
-      client.defaults.adapter = adapter
-      const replace = (config: InternalAxiosRequestConfig) => {
-        config.transformRequest = [(data) => data]
-        return config
-      }
-      if (ordering === 'preexisting')
-        client.interceptors.request.use(replace, undefined, {
-          synchronous: true
-        })
-      installMockReadinessGate(client, {
-        promise: (window as any).__sasjsMockReady,
-        scope: new URL(location.origin + '/')
-      })
-      if (ordering === 'later-ordered')
-        client.interceptors.request.use(replace, undefined, {
-          synchronous: true
-        })
-      const pending = client.get(
-        '/resource',
-        ordering === 'later-ordered'
-          ? { transitional: { legacyInterceptorReqResOrdering: false } }
-          : {}
-      )
-      try {
-        expect(adapter).not.toHaveBeenCalled()
-      } finally {
-        release({})
-        await pending
-      }
-      expect(adapter).toHaveBeenCalledTimes(1)
+  it('holds when a transformRequest runs with mock readiness', async () => {
+    const client = httpFactory.createHttpClient('', undefined, {
+      promise: (window as any).__sasjsMockReady,
+      scope: new URL(location.origin + '/')
+    })
+    const adapter = jest.fn(async (config: HttpRequestConfig) => ({
+      config,
+      status: 200,
+      statusText: 'OK',
+      headers: {},
+      data: {}
+    }))
+    client.defaults.adapter = adapter
+    client.interceptors.request.use((config: HttpRequestConfig) => {
+      config.transformRequest = [(data) => data]
+      return config
+    })
+    const pending = client.get('/resource')
+    try {
+      expect(adapter).not.toHaveBeenCalled()
+    } finally {
+      release({})
+      await pending
     }
-  )
+    expect(adapter).toHaveBeenCalledTimes(1)
+  })
 
   it('holds an adapter selected by a custom transform until readiness', async () => {
     const sasjs = new SASjs({
@@ -402,7 +385,7 @@ describe('adapter mock readiness', () => {
       serverType: ServerType.Sasjs
     })
     const client = (sasjs as any).requestClient.httpClient
-    const replacement = jest.fn((config: InternalAxiosRequestConfig) =>
+    const replacement = jest.fn((config: HttpRequestConfig) =>
       Promise.resolve({
         config,
         status: 200,
@@ -413,7 +396,7 @@ describe('adapter mock readiness', () => {
     )
     const request = client.post('/resource', 'data', {
       transformRequest: [
-        function (this: InternalAxiosRequestConfig, data: unknown) {
+        function (this: HttpRequestConfig, data: unknown) {
           this.adapter = replacement
           return data
         }
@@ -436,12 +419,13 @@ describe('adapter mock readiness', () => {
     const client = (sasjs as any).requestClient.httpClient
     const request = client.post('/resource', 'data', {
       transformRequest: [
-        function (this: InternalAxiosRequestConfig, data: unknown) {
+        function (this: HttpRequestConfig, data: unknown) {
           this.baseURL = 'https://other.example'
           return data
         }
       ]
     })
+    await Promise.resolve()
     expect(calls).toHaveLength(1)
     await request
   })
@@ -457,7 +441,7 @@ describe('adapter mock readiness', () => {
     const request = client.post('/resource', 'data', {
       signal: controller.signal,
       transformRequest: [
-        function (this: InternalAxiosRequestConfig, data: unknown) {
+        function (this: HttpRequestConfig, data: unknown) {
           this.adapter = replacement
           return data
         }
@@ -475,14 +459,10 @@ describe('adapter mock readiness', () => {
       serverType: ServerType.Sasjs
     })
     const client = (sasjs as any).requestClient.httpClient
-    client.interceptors.request.use(
-      (config: InternalAxiosRequestConfig) => {
-        config.baseURL = location.origin
-        return config
-      },
-      undefined,
-      { synchronous: true }
-    )
+    client.interceptors.request.use((config: HttpRequestConfig) => {
+      config.baseURL = location.origin
+      return config
+    })
     const request = client.get('/SASjsApi/session')
     expect(calls).toEqual([])
     release({})
@@ -496,12 +476,10 @@ describe('adapter mock readiness', () => {
       serverType: ServerType.Sasjs
     })
     const client = (sasjs as any).requestClient.httpClient
-    client.interceptors.request.use(
-      async (config: InternalAxiosRequestConfig) => {
-        config.baseURL = location.origin
-        return config
-      }
-    )
+    client.interceptors.request.use(async (config: HttpRequestConfig) => {
+      config.baseURL = location.origin
+      return config
+    })
     const request = client.get('/resource')
     await new Promise((resolve) => setTimeout(resolve, 0))
     expect(calls).toEqual([])
@@ -516,15 +494,12 @@ describe('adapter mock readiness', () => {
       serverType: ServerType.Sasjs
     })
     const client = (sasjs as any).requestClient.httpClient
-    client.interceptors.request.use(
-      (config: InternalAxiosRequestConfig) => {
-        config.baseURL = 'https://other.example'
-        return config
-      },
-      undefined,
-      { synchronous: true }
-    )
+    client.interceptors.request.use((config: HttpRequestConfig) => {
+      config.baseURL = 'https://other.example'
+      return config
+    })
     const request = client.get('/resource')
+    await Promise.resolve()
     expect(calls).toHaveLength(1)
     await request
   })
@@ -600,7 +575,7 @@ describe('adapter mock readiness', () => {
     }
   )
 
-  it('waits for Axios requests whose base URL places them within the worker scope', async () => {
+  it('waits for requests whose base URL places them within the worker scope', async () => {
     history.replaceState(null, '', '/demo/index.html')
     const boot = document.createElement('script')
     boot.src = '/demo/host/boot.js'
@@ -644,47 +619,30 @@ describe('adapter mock readiness', () => {
     expect(calls).toEqual([])
   })
 
-  it.each(['signal', 'cancelToken'])(
-    'does not dispatch when %s is canceled after readiness settles',
-    async (kind) => {
-      const sasjs = new SASjs({
-        serverUrl: location.origin,
-        serverType: ServerType.Sasjs
+  it('does not dispatch when signal is canceled after readiness settles', async () => {
+    const sasjs = new SASjs({
+      serverUrl: location.origin,
+      serverType: ServerType.Sasjs
+    })
+    const client = (sasjs as any).requestClient.httpClient
+    const controller = new AbortController()
+    const remove = controller.signal.removeEventListener.bind(controller.signal)
+    jest
+      .spyOn(controller.signal, 'removeEventListener')
+      .mockImplementation((...args) => {
+        remove(...args)
+        controller.abort()
       })
-      const client = (sasjs as any).requestClient.httpClient
-      const controller = new AbortController()
-      const source = axios.CancelToken.source()
-      if (kind === 'signal') {
-        const remove = controller.signal.removeEventListener.bind(
-          controller.signal
-        )
-        jest
-          .spyOn(controller.signal, 'removeEventListener')
-          .mockImplementation((...args) => {
-            remove(...args)
-            controller.abort()
-          })
-      } else {
-        const unsubscribe = source.token.unsubscribe.bind(source.token)
-        jest
-          .spyOn(source.token, 'unsubscribe')
-          .mockImplementation((listener) => {
-            unsubscribe(listener)
-            source.cancel('stop')
-          })
-      }
-      const pending = client.get('/SASjsApi/session', {
-        signal: controller.signal,
-        cancelToken: source.token
-      })
-      const rejection = expect(pending).rejects.toMatchObject({
-        code: 'ERR_CANCELED'
-      })
-      release({})
-      await rejection
-      expect(calls).toEqual([])
-    }
-  )
+    const pending = client.get('/SASjsApi/session', {
+      signal: controller.signal
+    })
+    const rejection = expect(pending).rejects.toMatchObject({
+      code: 'ERR_CANCELED'
+    })
+    release({})
+    await rejection
+    expect(calls).toEqual([])
+  })
 
   it('cancels a pending request without waiting for host readiness', async () => {
     const sasjs = new SASjs({

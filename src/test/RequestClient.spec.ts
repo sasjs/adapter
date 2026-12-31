@@ -4,14 +4,14 @@ import * as https from 'https'
 import { app, mockedAuthResponse } from './SAS_server_app'
 import { ServerType } from '@sasjs/utils/types'
 import SASjs from '../SASjs'
-import * as axiosModules from '../utils/createAxiosInstance'
-import axios, { AxiosRequestHeaders } from 'axios'
 import {
   LoginRequiredError,
   AuthorizeError,
   NotFoundError,
   InternalServerError,
-  VerboseMode
+  VerboseMode,
+  HttpError,
+  HttpResponse
 } from '../types'
 import { RequestClient } from '../request/RequestClient'
 import { getTokenRequestErrorPrefixResponse } from '../auth/getTokenRequestErrorPrefix'
@@ -19,17 +19,8 @@ import {
   markResponseReceived,
   responseWasReceived
 } from '../request/responseReceived'
-import { AxiosResponse, AxiosError } from 'axios'
 import { Logger, LogLevel } from '@sasjs/utils/logger'
 import * as UtilsModule from 'util'
-
-const axiosActual = jest.requireActual('axios')
-
-jest
-  .spyOn(axiosModules, 'createAxiosInstance')
-  .mockImplementation((baseURL: string, httpsAgent?: https.Agent) =>
-    axiosActual.create({ baseURL, httpsAgent, withXSRFToken: true })
-  )
 
 jest.mock('util', () => {
   const actualUtil = jest.requireActual('util')
@@ -192,19 +183,17 @@ Connection: close
     })
 
     it('should log parsed response with status 1**', () => {
-      const mockedAxiosError = {
+      const mockedHttpError = {
         config: {
           data: reqData
         },
         request: {
-          _currentRequest: {
-            _header: reqHeaders
-          }
+          _header: reqHeaders
         }
-      } as AxiosError
+      } as HttpError
 
       const requestClient = new RequestClient('')
-      requestClient['handleAxiosError'](mockedAxiosError)
+      requestClient['handleHttpError'](mockedHttpError)
 
       const noValueMessage = 'Not provided'
       const expectedLog = `HTTP Request (first 50 lines):
@@ -225,20 +214,20 @@ ${noValueMessage}
         200, 201, 202, 203, 204, 205, 206, 207, 208, 226
       ])
 
-      const mockedResponse: AxiosResponse = {
+      const mockedResponse: HttpResponse = {
         data: resData,
         status,
         statusText: '',
         headers: {},
         config: {
           data: reqData,
-          headers: {} as AxiosRequestHeaders
+          headers: {}
         },
         request: { _header: reqHeaders, res: { rawHeaders: resHeaders } }
       }
 
       const requestClient = new RequestClient('')
-      requestClient['handleAxiosResponse'](mockedResponse)
+      requestClient['handleHttpResponse'](mockedResponse)
 
       const expectedLog = `HTTP Request (first 50 lines):
 ${reqHeaders}${requestClient['parseInterceptedBody'](reqData)}
@@ -259,19 +248,17 @@ ${resHeaders[0]}: ${resHeaders[1]}${
     it('should log parsed response with status 3**', () => {
       const status = getRandomStatus([300, 301, 302, 303, 304, 307, 308])
 
-      const mockedAxiosError = {
+      const mockedHttpError = {
         config: {
           data: reqData
         },
         request: {
-          _currentRequest: {
-            _header: reqHeaders
-          }
+          _header: reqHeaders
         }
-      } as AxiosError
+      } as HttpError
 
       const requestClient = new RequestClient('')
-      requestClient['handleAxiosError'](mockedAxiosError)
+      requestClient['handleHttpError'](mockedHttpError)
 
       const noValueMessage = 'Not provided'
       const expectedLog = `HTTP Request (first 50 lines):
@@ -288,40 +275,35 @@ ${noValueMessage}
     })
 
     it('should log parsed response with status 4**', () => {
-      const spyIsAxiosError = jest
-        .spyOn(axios, 'isAxiosError')
-        .mockImplementation(() => true)
-
       const status = getRandomStatus([
         400, 401, 402, 403, 404, 407, 408, 409, 410, 411, 412, 413, 414, 415,
         416, 417, 418, 421, 422, 423, 424, 425, 426, 428, 429, 431, 451
       ])
 
-      const mockedResponse: AxiosResponse = {
+      const mockedResponse: HttpResponse = {
         data: resData,
         status,
         statusText: '',
         headers: {},
         config: {
           data: reqData,
-          headers: {} as AxiosRequestHeaders
+          headers: {}
         },
         request: { _header: reqHeaders, res: { rawHeaders: resHeaders } }
       }
-      const mockedAxiosError = {
+      const mockedHttpError = {
+        isHttpError: true,
         config: {
           data: reqData
         },
         request: {
-          _currentRequest: {
-            _header: reqHeaders
-          }
+          _header: reqHeaders
         },
         response: mockedResponse
-      } as AxiosError
+      } as HttpError
 
       const requestClient = new RequestClient('')
-      requestClient['handleAxiosError'](mockedAxiosError)
+      requestClient['handleHttpError'](mockedHttpError)
 
       const expectedLog = `HTTP Request (first 50 lines):
 ${reqHeaders}${requestClient['parseInterceptedBody'](reqData)}
@@ -337,44 +319,37 @@ ${resHeaders[0]}: ${resHeaders[1]}${
 `
 
       expect((process as any).logger.info).toHaveBeenCalledWith(expectedLog)
-
-      spyIsAxiosError.mockReset()
     })
 
     it('should log parsed response with status 5**', () => {
-      const spyIsAxiosError = jest
-        .spyOn(axios, 'isAxiosError')
-        .mockImplementation(() => true)
-
       const status = getRandomStatus([
         500, 501, 502, 503, 504, 505, 506, 507, 508, 510, 511
       ])
 
-      const mockedResponse: AxiosResponse = {
+      const mockedResponse: HttpResponse = {
         data: resData,
         status,
         statusText: '',
         headers: {},
         config: {
           data: reqData,
-          headers: {} as AxiosRequestHeaders
+          headers: {}
         },
         request: { _header: reqHeaders, res: { rawHeaders: resHeaders } }
       }
-      const mockedAxiosError = {
+      const mockedHttpError = {
+        isHttpError: true,
         config: {
           data: reqData
         },
         request: {
-          _currentRequest: {
-            _header: reqHeaders
-          }
+          _header: reqHeaders
         },
         response: mockedResponse
-      } as AxiosError
+      } as HttpError
 
       const requestClient = new RequestClient('')
-      requestClient['handleAxiosError'](mockedAxiosError)
+      requestClient['handleHttpError'](mockedHttpError)
 
       const expectedLog = `HTTP Request (first 50 lines):
 ${reqHeaders}${requestClient['parseInterceptedBody'](reqData)}
@@ -390,8 +365,6 @@ ${resHeaders[0]}: ${resHeaders[1]}${
 `
 
       expect((process as any).logger.info).toHaveBeenCalledWith(expectedLog)
-
-      spyIsAxiosError.mockReset()
     })
   })
 
@@ -406,8 +379,8 @@ ${resHeaders[0]}: ${resHeaders[1]}${
       requestClient.enableVerboseMode()
 
       expect(interceptorSpy).toHaveBeenCalledWith(
-        requestClient['handleAxiosResponse'],
-        requestClient['handleAxiosError']
+        requestClient['handleHttpResponse'],
+        requestClient['handleHttpError']
       )
     })
 
@@ -418,12 +391,12 @@ ${resHeaders[0]}: ${resHeaders[1]}${
         'use'
       )
 
-      const successCallback = (response: AxiosResponse) => {
+      const successCallback = (response: HttpResponse) => {
         console.log('success')
 
         return response
       }
-      const failureCallback = (response: AxiosError) => {
+      const failureCallback = (response: HttpError) => {
         console.log('failure')
 
         return response
@@ -528,11 +501,14 @@ ${resHeaders[0]}: ${resHeaders[1]}${
     it('should throw an error if authorize form is required', async () => {
       const authError = new AuthorizeError('message', 'confirm_url')
 
-      jest
-        .spyOn(requestClient['httpClient'], 'get')
-        .mockImplementation(() =>
-          Promise.resolve({ data: '<form action="(Logon/oauth/authorize")>' })
-        )
+      jest.spyOn(requestClient['httpClient'], 'get').mockImplementation(() =>
+        Promise.resolve({
+          data: '<form action="(Logon/oauth/authorize")>',
+          status: 200,
+          headers: {},
+          config: {}
+        })
+      )
 
       jest
         .spyOn(requestClient, 'authorize')
@@ -548,7 +524,9 @@ ${resHeaders[0]}: ${resHeaders[1]}${
 
       jest
         .spyOn(requestClient['httpClient'], 'get')
-        .mockImplementation(() => Promise.resolve({ data: '' }))
+        .mockImplementation(() =>
+          Promise.resolve({ data: '', status: 200, headers: {}, config: {} })
+        )
 
       await expect(
         requestClient['handleError'](authError, () =>
@@ -611,7 +589,7 @@ ${resHeaders[0]}: ${resHeaders[1]}${
 
     it('should clear CSRF and retry once on opaque ERR_NETWORK', async () => {
       const networkError = {
-        isAxiosError: true,
+        isHttpError: true,
         code: 'ERR_NETWORK',
         message: 'Network Error'
       }
@@ -630,7 +608,7 @@ ${resHeaders[0]}: ${resHeaders[1]}${
       // the opaque ERR_NETWORK is what starts the recovery; if the retry then
       // reaches the server and is refused, the failure DID arrive (sasjs/adapter#895)
       const networkError = {
-        isAxiosError: true,
+        isHttpError: true,
         code: 'ERR_NETWORK',
         message: 'Network Error'
       }
@@ -650,7 +628,7 @@ ${resHeaders[0]}: ${resHeaders[1]}${
 
     it('should throw LoginRequiredError if retry also fails with ERR_NETWORK', async () => {
       const networkError = {
-        isAxiosError: true,
+        isHttpError: true,
         code: 'ERR_NETWORK',
         message: 'Network Error'
       }

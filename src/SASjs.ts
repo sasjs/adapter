@@ -25,7 +25,6 @@ import {
   buildViyaClients,
   executeViyaScript,
   executeViyaRequest,
-  deployViyaServicePack,
   startViyaComputeJob
 } from './entries/viyaPlatform'
 import {
@@ -749,6 +748,7 @@ export default class SASjs extends SASjsBase {
     onProgress?: (progress: DeployProgress) => void
   ) {
     this.isMethodSupported('deployServicePack', [ServerType.SasViya])
+    const { deployViyaServicePack } = await import('./entries/viyaDeploy')
     await deployViyaServicePack(
       {
         sasjsConfig: this.sasjsConfig,

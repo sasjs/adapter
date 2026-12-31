@@ -14,7 +14,6 @@
  */
 // This spec is about the requests that reach a server, so axios must be the real
 // one: src/__mocks__/axios.ts is picked up automatically for every other suite.
-jest.unmock('axios')
 
 import {
   createServer,

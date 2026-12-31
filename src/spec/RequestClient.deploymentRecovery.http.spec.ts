@@ -2,8 +2,6 @@ import * as http from 'http'
 import { AddressInfo } from 'net'
 import { RequestClient } from '../request/RequestClient'
 
-jest.unmock('axios')
-
 describe('restricted deployment recovery over HTTP', () => {
   it.each([
     [400, 'invalid csrf token!'],

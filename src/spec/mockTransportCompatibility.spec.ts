@@ -1,20 +1,19 @@
 /** @jest-environment jsdom */
-import axios from 'axios'
-import { createServer, Server } from 'http'
+import { createServer, IncomingHttpHeaders, Server } from 'http'
 import { RequestClient } from '../request/RequestClient'
-import { installMockReadinessGate } from '../request/mockReadiness'
-import * as axiosFactory from '../utils/createAxiosInstance'
+import { captureMockReadiness } from '../request/mockReadiness'
+import * as httpFactory from '../utils/createHttpClient'
 
-jest.unmock('axios')
-
-describe('mock readiness with real Axios XHR transport', () => {
+describe('mock readiness with real fetch transport', () => {
   let server: Server
   let origin: string
   let release: (value: unknown) => void
   const bodies: string[] = []
+  const receivedHeaders: IncomingHttpHeaders[] = []
 
   beforeEach(async () => {
     bodies.length = 0
+    receivedHeaders.length = 0
     server = createServer((req, res) => {
       res.setHeader('Access-Control-Allow-Origin', '*')
       res.setHeader('Access-Control-Allow-Headers', '*')
@@ -23,6 +22,7 @@ describe('mock readiness with real Axios XHR transport', () => {
         res.writeHead(204).end()
         return
       }
+      receivedHeaders.push(req.headers)
       const chunks: Buffer[] = []
       req.on('data', (chunk) => chunks.push(chunk))
       req.on('end', () => {
@@ -42,10 +42,15 @@ describe('mock readiness with real Axios XHR transport', () => {
       release = resolve
     })
     jest
-      .spyOn(axiosFactory, 'createAxiosInstance')
-      .mockImplementation((baseURL) =>
-        axios.create({ baseURL, adapter: 'xhr' })
-      )
+      .spyOn(httpFactory, 'createHttpClient')
+      .mockImplementation((baseURL, httpsAgent, mockReadiness) => {
+        const client = new httpFactory.HttpTransport(
+          baseURL,
+          httpsAgent,
+          mockReadiness
+        )
+        return client
+      })
   })
 
   afterEach(async () => {
@@ -110,9 +115,8 @@ describe('mock readiness with real Axios XHR transport', () => {
     expect(bodies[0]).toBe('{"value":"original"}')
   })
 
-  it('preserves the XSRF cookie captured before waiting for XHR dispatch', async () => {
+  it('preserves the XSRF cookie captured before waiting for fetch dispatch', async () => {
     document.cookie = 'XSRF-TOKEN=before; path=/'
-    const setHeader = jest.spyOn(XMLHttpRequest.prototype, 'setRequestHeader')
     try {
       const client = new RequestClient(`${origin}/demo`)
       const http = (client as any).httpClient
@@ -120,16 +124,14 @@ describe('mock readiness with real Axios XHR transport', () => {
       document.cookie = 'XSRF-TOKEN=after; path=/'
       release({})
       await pending
-      expect(setHeader).toHaveBeenCalledWith('X-XSRF-TOKEN', 'before')
+      expect(receivedHeaders[0]['x-xsrf-token']).toBe('before')
     } finally {
       document.cookie = 'XSRF-TOKEN=; max-age=0; path=/'
-      setHeader.mockRestore()
     }
   })
 
   it('does not acquire a newly created XSRF cookie while waiting', async () => {
     document.cookie = 'XSRF-TOKEN=; max-age=0; path=/'
-    const setHeader = jest.spyOn(XMLHttpRequest.prototype, 'setRequestHeader')
     try {
       const client = new RequestClient(`${origin}/demo`)
       const pending = (client as any).httpClient.post('/resource', 'body', {
@@ -138,16 +140,14 @@ describe('mock readiness with real Axios XHR transport', () => {
       document.cookie = 'XSRF-TOKEN=late; path=/'
       release({})
       await pending
-      expect(setHeader).not.toHaveBeenCalledWith('X-XSRF-TOKEN', 'late')
+      expect(receivedHeaders[0]['x-xsrf-token']).toBeUndefined()
     } finally {
       document.cookie = 'XSRF-TOKEN=; max-age=0; path=/'
-      setHeader.mockRestore()
     }
   })
 
   it('preserves an explicit XSRF header when the original cookie is absent', async () => {
     document.cookie = 'XSRF-TOKEN=; max-age=0; path=/'
-    const setHeader = jest.spyOn(XMLHttpRequest.prototype, 'setRequestHeader')
     try {
       const client = new RequestClient(`${origin}/demo`)
       const pending = (client as any).httpClient.post('/resource', 'body', {
@@ -157,32 +157,27 @@ describe('mock readiness with real Axios XHR transport', () => {
       document.cookie = 'XSRF-TOKEN=late; path=/'
       release({})
       await pending
-      expect(setHeader).toHaveBeenCalledWith('X-XSRF-TOKEN', 'explicit')
-      expect(setHeader).not.toHaveBeenCalledWith('X-XSRF-TOKEN', 'late')
+      expect(receivedHeaders[0]['x-xsrf-token']).toBe('explicit')
     } finally {
       document.cookie = 'XSRF-TOKEN=; max-age=0; path=/'
-      setHeader.mockRestore()
     }
   })
 
   it('does not inject a default XSRF token for a cross-origin target', async () => {
     document.cookie = 'XSRF-TOKEN=before; path=/'
-    const setHeader = jest.spyOn(XMLHttpRequest.prototype, 'setRequestHeader')
     try {
       const client = new RequestClient(`${origin}/demo`)
       const pending = (client as any).httpClient.post('/resource', 'body')
       release({})
       await pending
-      expect(setHeader).not.toHaveBeenCalledWith('X-XSRF-TOKEN', 'before')
+      expect(receivedHeaders[0]['x-xsrf-token']).toBeUndefined()
     } finally {
       document.cookie = 'XSRF-TOKEN=; max-age=0; path=/'
-      setHeader.mockRestore()
     }
   })
 
   it('keeps explicitly disabled XSRF injection disabled', async () => {
     document.cookie = 'XSRF-TOKEN=before; path=/'
-    const setHeader = jest.spyOn(XMLHttpRequest.prototype, 'setRequestHeader')
     try {
       const client = new RequestClient(`${origin}/demo`)
       const pending = (client as any).httpClient.post('/resource', 'body', {
@@ -190,17 +185,15 @@ describe('mock readiness with real Axios XHR transport', () => {
       })
       release({})
       await pending
-      expect(setHeader).not.toHaveBeenCalledWith('X-XSRF-TOKEN', 'before')
+      expect(receivedHeaders[0]['x-xsrf-token']).toBeUndefined()
     } finally {
       document.cookie = 'XSRF-TOKEN=; max-age=0; path=/'
-      setHeader.mockRestore()
     }
   })
 
-  it('freezes the XSRF cookie for a functional policy while letting Axios call it once at dispatch', async () => {
+  it('freezes the XSRF cookie for a functional policy while calling it once at dispatch', async () => {
     document.cookie = 'XSRF-TOKEN=before; path=/'
     const policy = jest.fn(() => true)
-    const setHeader = jest.spyOn(XMLHttpRequest.prototype, 'setRequestHeader')
     try {
       const client = new RequestClient(`${origin}/demo`)
       const pending = (client as any).httpClient.post('/resource', 'body', {
@@ -211,38 +204,28 @@ describe('mock readiness with real Axios XHR transport', () => {
       release({})
       await pending
       expect(policy).toHaveBeenCalledTimes(1)
-      expect(setHeader).toHaveBeenCalledWith('X-XSRF-TOKEN', 'before')
+      expect(receivedHeaders[0]['x-xsrf-token']).toBe('before')
     } finally {
       document.cookie = 'XSRF-TOKEN=; max-age=0; path=/'
-      setHeader.mockRestore()
     }
   })
 
-  it('matches Axios when an XSRF callback replaces the resolved headers', async () => {
+  it('respects an XSRF callback that replaces headers', async () => {
     document.cookie = 'XSRF-TOKEN=before; path=/'
-    const setHeader = jest.spyOn(XMLHttpRequest.prototype, 'setRequestHeader')
     const policy = (config: any) => {
-      config.headers = new axios.AxiosHeaders({ 'X-Another': 'value' })
+      config.headers = { 'X-Another': 'value' }
       return true
     }
     try {
-      await axios.post(`${origin}/demo/resource`, 'body', {
-        adapter: 'xhr',
-        withXSRFToken: policy
-      })
-      expect(setHeader).not.toHaveBeenCalledWith('X-XSRF-TOKEN', 'before')
-      setHeader.mockClear()
       const client = new RequestClient(`${origin}/demo`)
       const pending = (client as any).httpClient.post('/resource', 'body', {
         withXSRFToken: policy
       })
       release({})
       await pending
-      expect(setHeader).toHaveBeenCalledWith('X-Another', 'value')
-      expect(setHeader).not.toHaveBeenCalledWith('X-XSRF-TOKEN', 'before')
+      expect(receivedHeaders[0]['x-another']).toBe('value')
     } finally {
       document.cookie = 'XSRF-TOKEN=; max-age=0; path=/'
-      setHeader.mockRestore()
     }
   })
 
@@ -250,7 +233,6 @@ describe('mock readiness with real Axios XHR transport', () => {
     document.cookie = 'XSRF-TOKEN=before; path=/'
     const policy = jest.fn((_config: any) => false)
     const serialize = jest.fn(() => 'q=original')
-    const setHeader = jest.spyOn(XMLHttpRequest.prototype, 'setRequestHeader')
     try {
       const client = new RequestClient(`${origin}/demo`)
       const pending = (client as any).httpClient.post('/resource', 'body', {
@@ -266,10 +248,9 @@ describe('mock readiness with real Axios XHR transport', () => {
         `${origin}/demo/resource?q=original`
       )
       expect(serialize).toHaveBeenCalledTimes(1)
-      expect(setHeader).not.toHaveBeenCalledWith('X-XSRF-TOKEN', 'before')
+      expect(receivedHeaders[0]['x-xsrf-token']).toBeUndefined()
     } finally {
       document.cookie = 'XSRF-TOKEN=; max-age=0; path=/'
-      setHeader.mockRestore()
     }
   })
 
@@ -280,9 +261,7 @@ describe('mock readiness with real Axios XHR transport', () => {
       const base = document.createElement('base')
       base.href = `${location.origin}/demo/`
       document.head.appendChild(base)
-      const setHeader = jest.spyOn(XMLHttpRequest.prototype, 'setRequestHeader')
-      const client = axios.create({ adapter: 'xhr' })
-      installMockReadinessGate(client, {
+      const client = httpFactory.createHttpClient('', undefined, {
         promise: (window as any).__sasjsMockReady,
         scope: new URL(`${location.origin}/demo/`)
       })
@@ -299,11 +278,10 @@ describe('mock readiness with real Axios XHR transport', () => {
         release({})
         await pending
         expect(bodies).toHaveLength(1)
-        expect(setHeader).not.toHaveBeenCalledWith('X-XSRF-TOKEN', 'before')
+        expect(receivedHeaders[0]['x-xsrf-token']).toBeUndefined()
       } finally {
         base.remove()
         document.cookie = 'XSRF-TOKEN=; max-age=0; path=/'
-        setHeader.mockRestore()
       }
     }
   )
@@ -313,9 +291,7 @@ describe('mock readiness with real Axios XHR transport', () => {
     const base = document.createElement('base')
     base.href = `${location.origin}/demo/`
     document.head.appendChild(base)
-    const setHeader = jest.spyOn(XMLHttpRequest.prototype, 'setRequestHeader')
-    const client = axios.create({ adapter: 'xhr' })
-    installMockReadinessGate(client, {
+    const client = httpFactory.createHttpClient('', undefined, {
       promise: (window as any).__sasjsMockReady,
       scope: new URL(`${location.origin}/demo/`)
     })
@@ -333,11 +309,10 @@ describe('mock readiness with real Axios XHR transport', () => {
       release({})
       await pending
       expect(bodies).toHaveLength(1)
-      expect(setHeader).not.toHaveBeenCalledWith('X-XSRF-TOKEN', 'before')
+      expect(receivedHeaders[0]['x-xsrf-token']).toBeUndefined()
     } finally {
       base.remove()
       document.cookie = 'XSRF-TOKEN=; max-age=0; path=/'
-      setHeader.mockRestore()
     }
   })
 

@@ -35,7 +35,7 @@ import {
 import { RequestClient } from './request/RequestClient'
 import type { JobExecutor } from './job-execution/JobExecutor'
 import { FileUploader } from './job-execution/FileUploader'
-import type { AxiosResponse, AxiosError } from 'axios'
+import type { HttpError, HttpResponse } from './types/RequestClient'
 
 export interface ExecuteScriptParams {
   linesOfCode: string[]
@@ -969,8 +969,8 @@ export default class SASjsBase {
    * @param errorCallBack - function that should be triggered on every HTTP response with the status different from 2**.
    */
   public enableVerboseMode(
-    successCallBack?: (response: AxiosResponse) => AxiosResponse,
-    errorCallBack?: (response: AxiosError) => AxiosError
+    successCallBack?: (response: HttpResponse) => HttpResponse,
+    errorCallBack?: (response: HttpError) => HttpError
   ) {
     this.requestClient?.enableVerboseMode(successCallBack, errorCallBack)
   }
