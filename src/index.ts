@@ -7,4 +7,5 @@ export * from './SASjsApiClient'
 export * from './request/SasjsRequestClient'
 export type { OnTokensRefreshed } from './auth/getTokens'
 export type { AuthConfig } from './auth/AuthConfig'
+export type { HttpTransport } from './utils/createHttpClient'
 export default SASjs

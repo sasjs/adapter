@@ -4,7 +4,9 @@
   "homepage": "https://adapter.sasjs.io",
   "scripts": {
     "nodeVersionMessage": "echo \u001b[33m make sure you are running node lts version \u001b[0m",
-    "build": "npm run nodeVersionMessage && npx rimraf build node && npx tsc -p tsconfig.build.json && node createNodeEntry.js && npm run build:esm && npm run build:esm-browser && node scripts/bundle-check.mjs --source-only && webpack && node scripts/bundle-check.mjs && node scripts/exports-check.mjs",
+    "build": "npm run nodeVersionMessage && npm run typecheck:facade && npx rimraf build node && npx tsc -p tsconfig.build.json && node createNodeEntry.js && npm run build:esm && npm run build:esm-browser && node scripts/bundle-check.mjs --source-only && webpack && node scripts/bundle-check.mjs && node scripts/exports-check.mjs && node scripts/facade-bundle-check.mjs",
+    "typecheck:facade": "tsc -p tsconfig.facade-typecheck.json",
+    "typecheck:facade-packed": "node scripts/facade-packed-typecheck.mjs",
     "build:esm": "npx tsc -p tsconfig.esm.json && node scripts/finalize-esm.mjs build/esm",
     "build:esm-browser": "npx tsc -p tsconfig.esm-browser.json && node scripts/finalize-esm.mjs build/esm-browser --browser",
     "package:lib": "npm run build && cp ./package.json ./README.md ./LICENSE ./DISCLOSURE build/ && cd build && npm pack",
@@ -45,6 +47,7 @@
     "@types/jest": "30.0.0",
     "@types/node": "22.20.5",
     "@types/pem": "1.14.4",
+    "@types/proxy-from-env": "1.0.4",
     "cors": "2.8.6",
     "cypress": "16.2.0",
     "deepmerge": "file:./vendor/deepmerge",
@@ -74,115 +77,266 @@
   "jsdelivr": "./dist/sasjs-adapter.js",
   "exports": {
     ".": {
+      "browser": {
+        "types": "./esm-browser/index.d.mts",
+        "default": "./esm-browser/index.mjs"
+      },
+      "import": {
+        "types": "./esm/index.d.mts",
+        "default": "./esm/index.mjs"
+      },
+      "require": {
+        "types": "./index.d.ts",
+        "default": "./index.js"
+      },
       "types": "./index.d.ts",
-      "browser": "./esm-browser/index.mjs",
-      "import": "./esm/index.mjs",
-      "require": "./index.js",
       "default": "./index.js"
     },
     "./sasjs": {
+      "browser": {
+        "types": "./esm-browser/entries/sasjs.d.mts",
+        "default": "./esm-browser/entries/sasjs.mjs"
+      },
+      "import": {
+        "types": "./esm/entries/sasjs.d.mts",
+        "default": "./esm/entries/sasjs.mjs"
+      },
+      "require": {
+        "types": "./entries/sasjs.d.ts",
+        "default": "./entries/sasjs.js"
+      },
       "types": "./entries/sasjs.d.ts",
-      "browser": "./esm-browser/entries/sasjs.mjs",
-      "import": "./esm/entries/sasjs.mjs",
-      "require": "./entries/sasjs.js",
       "default": "./entries/sasjs.js"
     },
     "./viya": {
+      "browser": {
+        "types": "./esm-browser/entries/viya.d.mts",
+        "default": "./esm-browser/entries/viya.mjs"
+      },
+      "import": {
+        "types": "./esm/entries/viya.d.mts",
+        "default": "./esm/entries/viya.mjs"
+      },
+      "require": {
+        "types": "./entries/viya.d.ts",
+        "default": "./entries/viya.js"
+      },
       "types": "./entries/viya.d.ts",
-      "browser": "./esm-browser/entries/viya.mjs",
-      "import": "./esm/entries/viya.mjs",
-      "require": "./entries/viya.js",
       "default": "./entries/viya.js"
     },
     "./sas9": {
+      "browser": {
+        "types": "./esm-browser/entries/sas9.d.mts",
+        "default": "./esm-browser/entries/sas9.mjs"
+      },
+      "import": {
+        "types": "./esm/entries/sas9.d.mts",
+        "default": "./esm/entries/sas9.mjs"
+      },
+      "require": {
+        "types": "./entries/sas9.d.ts",
+        "default": "./entries/sas9.js"
+      },
       "types": "./entries/sas9.d.ts",
-      "browser": "./esm-browser/entries/sas9.mjs",
-      "import": "./esm/entries/sas9.mjs",
-      "require": "./entries/sas9.js",
       "default": "./entries/sas9.js"
     },
+    "./server": {
+      "browser": {
+        "types": "./esm-browser/entries/server.d.mts",
+        "default": "./esm-browser/entries/server.mjs"
+      },
+      "import": {
+        "types": "./esm/entries/server.d.mts",
+        "default": "./esm/entries/server.mjs"
+      },
+      "require": {
+        "types": "./entries/server.d.ts",
+        "default": "./entries/server.js"
+      },
+      "types": "./entries/server.d.ts",
+      "default": "./entries/server.js"
+    },
     "./job-execution": {
+      "browser": {
+        "types": "./esm-browser/job-execution/index.d.mts",
+        "default": "./esm-browser/job-execution/index.mjs"
+      },
+      "import": {
+        "types": "./esm/job-execution/index.d.mts",
+        "default": "./esm/job-execution/index.mjs"
+      },
+      "require": {
+        "types": "./job-execution/index.d.ts",
+        "default": "./job-execution/index.js"
+      },
       "types": "./job-execution/index.d.ts",
-      "browser": "./esm-browser/job-execution/index.mjs",
-      "import": "./esm/job-execution/index.mjs",
-      "require": "./job-execution/index.js",
       "default": "./job-execution/index.js"
     },
     "./apiBasePath": {
+      "browser": {
+        "types": "./esm-browser/apiBasePath.d.mts",
+        "default": "./esm-browser/apiBasePath.mjs"
+      },
+      "import": {
+        "types": "./esm/apiBasePath.d.mts",
+        "default": "./esm/apiBasePath.mjs"
+      },
+      "require": {
+        "types": "./apiBasePath.d.ts",
+        "default": "./apiBasePath.js"
+      },
       "types": "./apiBasePath.d.ts",
-      "browser": "./esm-browser/apiBasePath.mjs",
-      "import": "./esm/apiBasePath.mjs",
-      "require": "./apiBasePath.js",
       "default": "./apiBasePath.js"
     },
     "./types": {
+      "browser": {
+        "types": "./esm-browser/types/index.d.mts",
+        "default": "./esm-browser/types/index.mjs"
+      },
+      "import": {
+        "types": "./esm/types/index.d.mts",
+        "default": "./esm/types/index.mjs"
+      },
+      "require": {
+        "types": "./types/index.d.ts",
+        "default": "./types/index.js"
+      },
       "types": "./types/index.d.ts",
-      "browser": "./esm-browser/types/index.mjs",
-      "import": "./esm/types/index.mjs",
-      "require": "./types/index.js",
       "default": "./types/index.js"
     },
     "./node": {
+      "import": {
+        "types": "./esm/index.d.mts",
+        "default": "./esm/index.mjs"
+      },
+      "require": {
+        "types": "./node/index.d.ts",
+        "default": "./node/index.js"
+      },
       "types": "./node/index.d.ts",
-      "import": "./esm/index.mjs",
-      "require": "./node/index.js",
       "default": "./node/index.js"
     },
     "./node/index": {
+      "import": {
+        "types": "./esm/index.d.mts",
+        "default": "./esm/index.mjs"
+      },
+      "require": {
+        "types": "./node/index.d.ts",
+        "default": "./node/index.js"
+      },
       "types": "./node/index.d.ts",
-      "import": "./esm/index.mjs",
-      "require": "./node/index.js",
       "default": "./node/index.js"
     },
     "./node/index.js": {
+      "import": {
+        "types": "./esm/index.d.mts",
+        "default": "./esm/index.mjs"
+      },
+      "require": {
+        "types": "./node/index.d.ts",
+        "default": "./node/index.js"
+      },
       "types": "./node/index.d.ts",
-      "import": "./esm/index.mjs",
-      "require": "./node/index.js",
       "default": "./node/index.js"
     },
     "./auth": {
+      "browser": {
+        "types": "./esm-browser/auth/index.d.mts",
+        "default": "./esm-browser/auth/index.mjs"
+      },
+      "import": {
+        "types": "./esm/auth/index.d.mts",
+        "default": "./esm/auth/index.mjs"
+      },
+      "require": {
+        "types": "./auth/index.d.ts",
+        "default": "./auth/index.js"
+      },
       "types": "./auth/index.d.ts",
-      "browser": "./esm-browser/auth/index.mjs",
-      "import": "./esm/auth/index.mjs",
-      "require": "./auth/index.js",
       "default": "./auth/index.js"
     },
     "./utils": {
+      "browser": {
+        "types": "./esm-browser/utils/index.d.mts",
+        "default": "./esm-browser/utils/index.mjs"
+      },
+      "import": {
+        "types": "./esm/utils/index.d.mts",
+        "default": "./esm/utils/index.mjs"
+      },
+      "require": {
+        "types": "./utils/index.d.ts",
+        "default": "./utils/index.js"
+      },
       "types": "./utils/index.d.ts",
-      "browser": "./esm-browser/utils/index.mjs",
-      "import": "./esm/utils/index.mjs",
-      "require": "./utils/index.js",
       "default": "./utils/index.js"
     },
     "./platform": {
+      "browser": {
+        "types": "./esm-browser/platform/index.d.mts",
+        "default": "./esm-browser/platform/index.mjs"
+      },
+      "import": {
+        "types": "./esm/platform/index.d.mts",
+        "default": "./esm/platform/index.mjs"
+      },
+      "require": {
+        "types": "./platform/index.d.ts",
+        "default": "./platform/index.js"
+      },
       "types": "./platform/index.d.ts",
-      "browser": "./esm-browser/platform/index.mjs",
-      "import": "./esm/platform/index.mjs",
-      "require": "./platform/index.js",
       "default": "./platform/index.js"
     },
     "./minified/sas9": {
+      "browser": {
+        "types": "./esm-browser/minified/sas9/index.d.mts",
+        "default": "./esm-browser/minified/sas9/index.mjs"
+      },
+      "import": {
+        "types": "./esm/minified/sas9/index.d.mts",
+        "default": "./esm/minified/sas9/index.mjs"
+      },
+      "require": {
+        "types": "./minified/sas9/index.d.ts",
+        "default": "./minified/sas9/index.js"
+      },
       "types": "./minified/sas9/index.d.ts",
-      "browser": "./esm-browser/minified/sas9/index.mjs",
-      "import": "./esm/minified/sas9/index.mjs",
-      "require": "./minified/sas9/index.js",
       "default": "./minified/sas9/index.js"
     },
     "./dist/sasjs-adapter.js": "./dist/sasjs-adapter.js",
     "./dist/minified_sas9.js": "./dist/minified_sas9.js",
     "./package.json": "./package.json",
     "./*.js": {
+      "browser": {
+        "types": "./esm-browser/*.d.mts",
+        "default": "./esm-browser/*.mjs"
+      },
+      "import": {
+        "types": "./esm/*.d.mts",
+        "default": "./esm/*.mjs"
+      },
+      "require": {
+        "types": "./*.d.ts",
+        "default": "./*.js"
+      },
       "types": "./*.d.ts",
-      "browser": "./esm-browser/*.mjs",
-      "import": "./esm/*.mjs",
-      "require": "./*.js",
       "default": "./*.js"
     },
     "./*": {
+      "browser": {
+        "types": "./esm-browser/*.d.mts",
+        "default": "./esm-browser/*.mjs"
+      },
+      "import": {
+        "types": "./esm/*.d.mts",
+        "default": "./esm/*.mjs"
+      },
+      "require": {
+        "types": "./*.d.ts",
+        "default": "./*.js"
+      },
       "types": "./*.d.ts",
-      "browser": "./esm-browser/*.mjs",
-      "import": "./esm/*.mjs",
-      "require": "./*.js",
       "default": "./*.js"
     }
   },
@@ -194,6 +348,7 @@
     "/SAS9ApiClient.*",
     "/SASViyaApiClient.*",
     "/SASjs.*",
+    "/SASjsBase.*",
     "/SASjsApiClient.*",
     "/SessionManager.*",
     "/api/**",
@@ -220,9 +375,10 @@
   ],
   "dependencies": {
     "@sasjs/utils": "^4.1.0",
-    "axios": "1.23.0",
-    "axios-cookiejar-support": "5.0.5",
     "form-data": "4.0.6",
+    "http-proxy-agent": "7.0.2",
+    "https-proxy-agent": "7.0.7",
+    "proxy-from-env": "2.1.0",
     "tough-cookie": "6.0.2"
   },
   "overrides": {
@@ -230,7 +386,7 @@
     "es-define-property": "npm:@socketregistry/es-define-property@1.0.7",
     "es-set-tostringtag": "npm:@socketregistry/es-set-tostringtag@1.0.10",
     "function-bind": "npm:@socketregistry/function-bind@1.0.7",
-    "glob": "14.0.6",
+    "glob": "15.0.14",
     "gopd": "npm:@socketregistry/gopd@1.0.7",
     "has-symbols": "npm:@socketregistry/has-symbols@1.0.7",
     "has-tostringtag": "npm:@socketregistry/has-tostringtag@1.0.7",
@@ -239,7 +395,7 @@
     "is-unicode-supported": "npm:@socketregistry/is-unicode-supported@1.0.5",
     "isarray": "npm:@socketregistry/isarray@1.0.8",
     "jsdom": "27.4.0",
-    "minimatch": "11.0.10",
+    "minimatch": "11.0.25",
     "object-assign": "npm:@socketregistry/object-assign@1.0.5",
     "parse5": "8.1.1",
     "path-parse": "npm:@socketregistry/path-parse@1.0.8",

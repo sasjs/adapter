@@ -1,4 +1,3 @@
-import axios from 'axios'
 import NodeFormData from 'form-data'
 import * as fs from 'fs'
 import * as https from 'https'
@@ -7,7 +6,6 @@ import * as path from 'path'
 import * as util from 'util'
 import * as IsNodeModule from '../../utils/isNode'
 import {
-  attachCookieJar,
   createCookieJar,
   createFormData,
   createHttpsAgent,
@@ -18,7 +16,8 @@ import {
   inspect,
   isFolder,
   isNodeFormData,
-  joinPath
+  joinPath,
+  nodeHttpRequest
 } from '..'
 
 describe('platform', () => {
@@ -69,8 +68,8 @@ describe('platform', () => {
     expect(getFormDataContentType(formData)).toBe('multipart/form-data')
   })
 
-  it('attaches and creates a cookie jar', () => {
-    expect(attachCookieJar(axios.create())).toBe(true)
+  it('provides node HTTP transport and creates a cookie jar', () => {
+    expect(typeof nodeHttpRequest).toBe('function')
 
     const jar = createCookieJar()
 

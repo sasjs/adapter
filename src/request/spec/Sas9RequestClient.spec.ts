@@ -1,4 +1,4 @@
-import { AxiosRequestHeaders, AxiosResponse } from 'axios'
+import { HttpResponse } from '../../types'
 import { Sas9RequestClient } from '../Sas9RequestClient'
 import { UnsafeRedirectError } from '../../types/errors'
 
@@ -13,19 +13,19 @@ describe('Sas9RequestClient', () => {
   let warnSpy: jest.SpyInstance
 
   /**
-   * The 302 is what this spec is about: `maxRedirects` is 0, so axios returns
-   * it rather than following it, and the client follows it itself.
+   * The 302 is what this spec is about: `maxRedirects` is 0, so the client
+   * returns it rather than following it, and Sas9RequestClient follows it itself.
    */
   const response = (
     status: number,
     data: any = {},
     location?: string
-  ): AxiosResponse => ({
+  ): HttpResponse => ({
     data,
     status,
     statusText: status === 302 ? 'Found' : 'OK',
     headers: location === undefined ? { etag } : { etag, location },
-    config: { headers: {} as AxiosRequestHeaders }
+    config: { headers: {} }
   })
 
   beforeEach(() => {

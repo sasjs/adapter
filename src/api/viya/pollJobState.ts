@@ -1,6 +1,6 @@
 import { AuthConfig } from '../../auth/AuthConfig'
 import { ServerType } from '@sasjs/utils/types'
-import { Job, PollOptions, PollStrategy } from '../..'
+import { Job, PollOptions, PollStrategy } from '../../types'
 import { getTokens, OnTokensRefreshed } from '../../auth/getTokens'
 import { RequestClient } from '../../request/RequestClient'
 import { JobStatePollError } from '../../types/errors'

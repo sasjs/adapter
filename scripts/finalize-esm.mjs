@@ -42,7 +42,7 @@ const walk = (dir) => {
     const full = path.join(dir, entry)
     if (fs.statSync(full).isDirectory()) {
       files.push(...walk(full))
-    } else if (entry.endsWith('.js')) {
+    } else if (entry.endsWith('.js') || entry.endsWith('.d.ts')) {
       files.push(full)
     }
   }
@@ -52,9 +52,15 @@ const walk = (dir) => {
 const rewriteSpecifier = (file, spec) => {
   if (spec.startsWith('.')) {
     const target = path.resolve(path.dirname(file), spec)
-    if (fs.existsSync(`${target}.js`)) return `${spec}.mjs`
-    if (fs.existsSync(path.join(target, 'index.js')))
+    if (fs.existsSync(`${target}.js`) || fs.existsSync(`${target}.d.ts`)) {
+      return `${spec}.mjs`
+    }
+    if (
+      fs.existsSync(path.join(target, 'index.js')) ||
+      fs.existsSync(path.join(target, 'index.d.ts'))
+    ) {
       return `${spec.replace(/\/+$/, '')}/index.mjs`
+    }
     throw new Error(`Cannot resolve relative specifier '${spec}' from ${file}`)
   }
 
@@ -80,7 +86,7 @@ for (const file of files) {
     source,
     ts.ScriptTarget.Latest,
     true,
-    ts.ScriptKind.JS
+    file.endsWith('.d.ts') ? ts.ScriptKind.TS : ts.ScriptKind.JS
   )
   const edits = []
   const visit = (node) => {
@@ -90,6 +96,12 @@ for (const file of files) {
       ts.isStringLiteral(node.moduleSpecifier)
     ) {
       edits.push(node.moduleSpecifier)
+    } else if (
+      ts.isImportTypeNode(node) &&
+      ts.isLiteralTypeNode(node.argument) &&
+      ts.isStringLiteral(node.argument.literal)
+    ) {
+      edits.push(node.argument.literal)
     } else if (
       ts.isCallExpression(node) &&
       node.expression.kind === ts.SyntaxKind.ImportKeyword &&
@@ -118,7 +130,11 @@ for (const file of files) {
 }
 
 for (const file of files) {
-  fs.renameSync(file, file.replace(/\.js$/, '.mjs'))
+  if (file.endsWith('.d.ts')) {
+    fs.renameSync(file, file.replace(/\.d\.ts$/, '.d.mts'))
+  } else {
+    fs.renameSync(file, file.replace(/\.js$/, '.mjs'))
+  }
 }
 
 if (browser) {

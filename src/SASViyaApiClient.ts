@@ -18,23 +18,18 @@ import {
   JobExecutionError,
   RootFolderNotFoundError
 } from './types/errors'
-import { SessionManager } from './SessionManager'
-import { ContextManager } from './ContextManager'
+import type { SessionManager } from './SessionManager'
+import type { ContextManager } from './ContextManager'
 import { AuthConfig } from './auth/AuthConfig'
 import { SasAuthResponse, MacroVar, ServerType } from '@sasjs/utils/types'
 import { isAuthorizeFormRequired } from './auth/isAuthorizeFormRequired'
 import { RequestClient } from './request/RequestClient'
 import { prefixMessage } from '@sasjs/utils/error'
-import { pollJobState } from './api/viya/pollJobState'
-import { getTokens, OnTokensRefreshed } from './auth/getTokens'
-import { uploadTables } from './api/viya/uploadTables'
-import { executeOnComputeApi } from './api/viya/executeOnComputeApi'
-import { getAccessTokenForViya } from './auth/getAccessTokenForViya'
-import { refreshTokensForViya } from './auth/refreshTokensForViya'
+import type { OnTokensRefreshed } from './auth/getTokens'
 import { FileResource } from './types/FileResource'
 import { getLogger } from './utils/host'
 import { NotFoundError } from './types/errors/NotFoundError'
-import { validateForcedServicePack } from './utils/validateForcedServicePack'
+import { createDefaultComputeContexts } from './utils/defaultComputeContexts'
 
 class TokenProviderError extends Error {
   constructor(error: unknown) {
@@ -117,15 +112,10 @@ export class SASViyaApiClient {
   }
 
   private _debug = false
-  private sessionManager = new SessionManager(
-    this.serverUrl,
-    this.contextName,
-    this.requestClient
-  )
-  private contextManager = new ContextManager(
-    this.serverUrl,
-    this.requestClient
-  )
+  private readonly managerServerUrl = this.serverUrl
+  private sessionManager?: SessionManager
+  private contextManager?: ContextManager
+  private defaultComputeContexts = createDefaultComputeContexts()
   private folderMap = new Map<string, Job[]>()
   private folderMapGeneration = 0
   private hasTokenProvider = false
@@ -238,19 +228,50 @@ export class SASViyaApiClient {
     if (rootFolderName) this.rootFolderName = rootFolderName
   }
 
+  private async getSessionManager(): Promise<SessionManager> {
+    if (!this.sessionManager) {
+      const { SessionManager } = await import('./SessionManager')
+      if (!this.sessionManager) {
+        this.sessionManager = new SessionManager(
+          this.managerServerUrl,
+          this.contextName,
+          this.requestClient
+        )
+        this.sessionManager.debug = this._debug
+      }
+    }
+    return this.sessionManager
+  }
+
+  private async getContextManager(): Promise<ContextManager> {
+    if (!this.contextManager) {
+      const { ContextManager } = await import('./ContextManager')
+      if (!this.contextManager) {
+        this.contextManager = new ContextManager(
+          this.managerServerUrl,
+          this.requestClient,
+          this.defaultComputeContexts
+        )
+      }
+    }
+    return this.contextManager
+  }
+
   /**
    * Returns all available compute contexts on this server.
    * @param accessToken - an access token for an authorized user.
    */
   public async getComputeContexts(accessToken?: string) {
-    return await this.contextManager.getComputeContexts(accessToken)
+    return await (
+      await this.getContextManager()
+    ).getComputeContexts(accessToken)
   }
 
   /**
    * Returns default(system) compute contexts.
    */
   public getDefaultComputeContexts() {
-    return this.contextManager.getDefaultComputeContexts
+    return this.defaultComputeContexts
   }
 
   /**
@@ -258,7 +279,9 @@ export class SASViyaApiClient {
    * @param accessToken - an access token for an authorized user.
    */
   public async getLauncherContexts(accessToken?: string) {
-    return await this.contextManager.getLauncherContexts(accessToken)
+    return await (
+      await this.getContextManager()
+    ).getLauncherContexts(accessToken)
   }
 
   /**
@@ -268,10 +291,9 @@ export class SASViyaApiClient {
   public async getExecutableContexts(authConfig?: AuthConfig) {
     const bindedExecuteScript = this.executeScript.bind(this)
 
-    return await this.contextManager.getExecutableContexts(
-      bindedExecuteScript,
-      authConfig
-    )
+    return await (
+      await this.getContextManager()
+    ).getExecutableContexts(bindedExecuteScript, authConfig)
   }
 
   /**
@@ -326,7 +348,9 @@ export class SASViyaApiClient {
     accessToken?: string,
     authorizedUsers?: string[]
   ) {
-    return await this.contextManager.createComputeContext(
+    return await (
+      await this.getContextManager()
+    ).createComputeContext(
       contextName,
       launchContextName,
       sharedAccountId,
@@ -349,12 +373,9 @@ export class SASViyaApiClient {
     launchType = 'direct',
     accessToken?: string
   ) {
-    return await this.contextManager.createLauncherContext(
-      contextName,
-      description,
-      launchType,
-      accessToken
-    )
+    return await (
+      await this.getContextManager()
+    ).createLauncherContext(contextName, description, launchType, accessToken)
   }
 
   /**
@@ -368,11 +389,9 @@ export class SASViyaApiClient {
     editedContext: EditContextInput,
     accessToken?: string
   ) {
-    return await this.contextManager.editComputeContext(
-      contextName,
-      editedContext,
-      accessToken
-    )
+    return await (
+      await this.getContextManager()
+    ).editComputeContext(contextName, editedContext, accessToken)
   }
 
   /**
@@ -381,10 +400,9 @@ export class SASViyaApiClient {
    * @param accessToken - an access token for an authorized user.
    */
   public async deleteComputeContext(contextName: string, accessToken?: string) {
-    return await this.contextManager.deleteComputeContext(
-      contextName,
-      accessToken
-    )
+    return await (
+      await this.getContextManager()
+    ).deleteComputeContext(contextName, accessToken)
   }
 
   /**
@@ -424,7 +442,11 @@ export class SASViyaApiClient {
     ) {
       return this.withAccessTokenProvider(
         async () =>
-          (await getTokens(this.requestClient, authConfig)).access_token!
+          (
+            await (
+              await import('./auth/getTokens')
+            ).getTokens(this.requestClient, authConfig)
+          ).access_token!
       ).executeScript(
         jobPath,
         linesOfCode,
@@ -440,9 +462,12 @@ export class SASViyaApiClient {
         onTokensRefreshed
       )
     }
+    const { executeOnComputeApi } =
+      await import('./api/viya/executeOnComputeApi')
+    const sessionManager = await this.getSessionManager()
     return executeOnComputeApi(
       this.requestClient,
-      this.sessionManager,
+      sessionManager,
       this.rootFolderName,
       jobPath,
       linesOfCode,
@@ -760,6 +785,8 @@ export class SASViyaApiClient {
     const uuid =
       /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
     this.requestClient.restrictDeploymentTransport()
+    const { validateForcedServicePack } =
+      await import('./utils/validateForcedServicePack')
     validateForcedServicePack(path, { members: [] })
     const requireFolder = (response: any, expectedName?: string) => {
       if (
@@ -1198,6 +1225,8 @@ export class SASViyaApiClient {
     clientSecret: string,
     authCode: string
   ): Promise<SasAuthResponse> {
+    const { getAccessTokenForViya } =
+      await import('./auth/getAccessTokenForViya')
     return getAccessTokenForViya(
       this.requestClient,
       clientId,
@@ -1218,6 +1247,7 @@ export class SASViyaApiClient {
     clientSecret: string,
     refreshToken: string
   ) {
+    const { refreshTokensForViya } = await import('./auth/refreshTokensForViya')
     return refreshTokensForViya(
       this.requestClient,
       clientId,
@@ -1283,7 +1313,11 @@ export class SASViyaApiClient {
     ) {
       return this.withAccessTokenProvider(
         async () =>
-          (await getTokens(this.requestClient, authConfig)).access_token!
+          (
+            await (
+              await import('./auth/getTokens')
+            ).getTokens(this.requestClient, authConfig)
+          ).access_token!
       ).executeComputeJob(
         sasJob,
         contextName,
@@ -1300,6 +1334,7 @@ export class SASViyaApiClient {
     }
     let access_token = (authConfig || {}).access_token
     if (authConfig) {
+      const { getTokens } = await import('./auth/getTokens')
       ;({ access_token } = await getTokens(
         this.requestClient,
         authConfig,
@@ -1410,7 +1445,11 @@ export class SASViyaApiClient {
     ) {
       return this.withAccessTokenProvider(
         async () =>
-          (await getTokens(this.requestClient, authConfig)).access_token!
+          (
+            await (
+              await import('./auth/getTokens')
+            ).getTokens(this.requestClient, authConfig)
+          ).access_token!
       ).executeJob(
         sasJob,
         contextName,
@@ -1423,6 +1462,7 @@ export class SASViyaApiClient {
     let access_token = (authConfig || {}).access_token
 
     if (authConfig) {
+      const { getTokens } = await import('./auth/getTokens')
       ;({ access_token } = await getTokens(
         this.requestClient,
         authConfig,
@@ -1627,6 +1667,7 @@ export class SASViyaApiClient {
     pollOptions?: PollOptions,
     onTokensRefreshed?: OnTokensRefreshed
   ) {
+    const { pollJobState } = await import('./api/viya/pollJobState')
     return pollJobState(
       this.requestClient,
       postedJob,
@@ -1639,6 +1680,7 @@ export class SASViyaApiClient {
   }
 
   private async uploadTables(data: any, accessToken?: string) {
+    const { uploadTables } = await import('./api/viya/uploadTables')
     return uploadTables(this.requestClient, data, accessToken)
   }
 
@@ -1730,10 +1772,9 @@ export class SASViyaApiClient {
     contextName: string,
     accessToken?: string
   ): Promise<Context> {
-    return await this.contextManager.getComputeContextByName(
-      contextName,
-      accessToken
-    )
+    return await (
+      await this.getContextManager()
+    ).getComputeContextByName(contextName, accessToken)
   }
 
   /**
@@ -1745,10 +1786,9 @@ export class SASViyaApiClient {
     contextId: string,
     accessToken?: string
   ): Promise<ContextAllAttributes> {
-    return await this.contextManager.getComputeContextById(
-      contextId,
-      accessToken
-    )
+    return await (
+      await this.getContextManager()
+    ).getComputeContextById(contextId, accessToken)
   }
 
   /**

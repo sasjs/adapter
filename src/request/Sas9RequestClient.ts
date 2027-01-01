@@ -1,10 +1,11 @@
 import type * as https from 'https'
-import { AxiosInstance, AxiosRequestConfig } from 'axios'
-import { attachCookieJar, createCookieJar, type CookieJar } from '../platform'
+import { createCookieJar } from '../platform'
 import { prefixMessage } from '@sasjs/utils/error'
 import { RequestClient, throwIfError } from './RequestClient'
 import { JobExecutionError, UnsafeRedirectError } from '../types/errors'
+import { CookieJar, HttpRequestConfig } from '../types/RequestClient'
 import { getLogger } from '../utils/host'
+import { isNode } from '../utils/isNode'
 
 let hasWarnedAboutSas9Login = false
 
@@ -26,33 +27,24 @@ const warnDeprecatedSas9Login = () => {
  * Specific request client for SAS9 in Node.js environments.
  * Handles redirects and cookie management.
  */
-/**
- * The cookie wrapper carries its jar on the request config, and axios types
- * `defaults` as a separate shape, so the property is named here rather than
- * relied on through the package's module augmentation.
- */
-const jarredDefaults = (client: AxiosInstance): { jar?: CookieJar } =>
-  client.defaults as unknown as { jar?: CookieJar }
-
 export class Sas9RequestClient extends RequestClient {
+  private cookieJar?: CookieJar
+
   constructor(baseUrl: string, httpsAgentOptions?: https.AgentOptions) {
     super(baseUrl, httpsAgentOptions)
     this.httpClient.defaults.maxRedirects = 0
     this.httpClient.defaults.validateStatus = (status) =>
       status >= 200 && status < 303
 
-    if (attachCookieJar(this.httpClient)) {
-      // the published signature is a union over axios's two declaration files,
-      // which TypeScript resolves as distinct types here; the call is unchanged
-      jarredDefaults(this.httpClient).jar = createCookieJar()
+    if (isNode()) {
+      this.cookieJar = createCookieJar()
+      this.httpClient.defaults.cookieJar = this.cookieJar
     }
   }
 
   public resetInMemoryAuthState() {
     super.resetInMemoryAuthState()
-    const jar = jarredDefaults(this.httpClient).jar
-
-    if (jar) jar.removeAllCookiesSync()
+    if (this.cookieJar) this.cookieJar.removeAllCookiesSync()
   }
 
   /**
@@ -68,10 +60,9 @@ export class Sas9RequestClient extends RequestClient {
     if (username && password) warnDeprecatedSas9Login()
 
     const codeInjectorPath = `/User Folders/${username}/My Folder/sasjs/runner`
-    const jar = jarredDefaults(this.httpClient).jar
 
-    if (jar) {
-      jar.removeAllCookies()
+    if (this.cookieJar) {
+      this.cookieJar.removeAllCookies()
       await this.get(
         `${jobsPath}?_program=${codeInjectorPath}&_username=${username}&_password=${password}`,
         undefined,
@@ -124,13 +115,10 @@ export class Sas9RequestClient extends RequestClient {
       ...overrideHeaders
     }
 
-    const requestConfig: AxiosRequestConfig = {
+    const requestConfig: HttpRequestConfig = {
       headers,
       responseType: contentType === 'text/plain' ? 'text' : 'json',
       withXSRFToken: true
-    }
-    if (contentType === 'text/plain') {
-      requestConfig.transformResponse = undefined
     }
 
     return this.httpClient

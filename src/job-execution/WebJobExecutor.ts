@@ -9,8 +9,7 @@ import {
 import { generateFileUploadForm } from '../file/generateFileUploadForm'
 import { generateTableUploadForm } from '../file/generateTableUploadForm'
 import { RequestClient } from '../request/RequestClient'
-import { getTokens } from '../auth/getTokens'
-import { SASViyaApiClient } from '../SASViyaApiClient'
+import type { SASViyaApiClient } from '../SASViyaApiClient'
 import {
   isRelativePath,
   parseSasViyaDebugResponse,
@@ -35,7 +34,7 @@ export class WebJobExecutor extends BaseJobExecutor {
     serverType: ServerType,
     private jobsPath: string,
     private requestClient: RequestClient,
-    private sasViyaApiClient: SASViyaApiClient
+    private sasViyaApiClient?: SASViyaApiClient
   ) {
     super(serverUrl, serverType)
   }
@@ -196,7 +195,11 @@ export class WebJobExecutor extends BaseJobExecutor {
 
     const accessToken =
       clientCredentials && authConfig
-        ? (await getTokens(this.requestClient, authConfig)).access_token
+        ? (
+            await (
+              await import('../auth/getTokens')
+            ).getTokens(this.requestClient, authConfig)
+          ).access_token
         : authConfig?.access_token
     const requestPromise = new Promise((resolve, reject) => {
       this.requestClient!.post(apiUrl, formData, accessToken, contentType)
@@ -225,8 +228,11 @@ export class WebJobExecutor extends BaseJobExecutor {
                         this.requestClient,
                         this.serverUrl,
                         clientCredentials && authConfig
-                          ? (await getTokens(this.requestClient, authConfig))
-                              .access_token
+                          ? (
+                              await (
+                                await import('../auth/getTokens')
+                              ).getTokens(this.requestClient, authConfig)
+                            ).access_token
                           : authConfig?.access_token
                       )
                 break
@@ -319,7 +325,11 @@ export class WebJobExecutor extends BaseJobExecutor {
     const api = authConfig
       ? this.sasViyaApiClient.withAccessTokenProvider(
           async () =>
-            (await getTokens(this.requestClient, authConfig)).access_token!
+            (
+              await (
+                await import('../auth/getTokens')
+              ).getTokens(this.requestClient, authConfig)
+            ).access_token!
         )
       : this.sasViyaApiClient
     const locJobs = await api.getJobsInFolder(folderPath)

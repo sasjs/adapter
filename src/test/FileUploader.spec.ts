@@ -6,10 +6,13 @@ import { FileUploader } from '../job-execution/FileUploader'
 import { SASjsConfig, UploadFile } from '../types'
 import { RequestClient } from '../request/RequestClient'
 import { ErrorResponse, LoginRequiredError } from '../types/errors'
-import axios from 'axios'
+import { createMockHttpTransport } from './utils/mockHttpTransport'
 import { bounded } from './utils/bounded'
-jest.mock('axios')
-const mockedAxios = axios as jest.Mocked<typeof axios>
+const mockedHttp = createMockHttpTransport()
+jest.mock('../utils/createHttpClient', () => ({
+  ...jest.requireActual('../utils/createHttpClient'),
+  createHttpClient: jest.fn(() => mockedHttp)
+}))
 
 const sampleResponse = `{
   "SYSUSERID": "cas",
@@ -53,7 +56,7 @@ describe('FileUploader', () => {
   it('should upload successfully', async () => {
     const sasJob = 'test/upload'
     const data = prepareFilesAndParams()
-    mockedAxios.post.mockImplementation(() =>
+    mockedHttp.post.mockImplementation(() =>
       Promise.resolve({ data: sampleResponse })
     )
 
@@ -63,7 +66,7 @@ describe('FileUploader', () => {
   })
 
   it('should upload successfully when login is required', async () => {
-    mockedAxios.post
+    mockedHttp.post
       .mockImplementationOnce(() =>
         Promise.resolve({ data: '<form action="Logon">' })
       )
@@ -80,12 +83,12 @@ describe('FileUploader', () => {
 
     expect(res).toEqual(JSON.parse(sampleResponse))
 
-    expect(mockedAxios.post).toHaveBeenCalledTimes(2)
+    expect(mockedHttp.post).toHaveBeenCalledTimes(2)
     expect(loginCallback).toHaveBeenCalledTimes(1)
   })
 
   it('rejects a login-required upload without a callback and never replays it', async () => {
-    mockedAxios.post
+    mockedHttp.post
       .mockResolvedValueOnce({ data: '<form action="Logon">' })
       .mockResolvedValue({ data: sampleResponse })
 
@@ -99,9 +102,9 @@ describe('FileUploader', () => {
         new LoginRequiredError()
       )
     )
-    expect(mockedAxios.post).toHaveBeenCalledTimes(1)
+    expect(mockedHttp.post).toHaveBeenCalledTimes(1)
     await bounded(fileUploader.resendWaitingRequests())
-    expect(mockedAxios.post).toHaveBeenCalledTimes(1)
+    expect(mockedHttp.post).toHaveBeenCalledTimes(1)
   })
 
   it('should an error when no files are provided', async () => {
@@ -126,7 +129,7 @@ describe('FileUploader', () => {
   })
 
   it('should throw an error when invalid JSON is returned by the server', async () => {
-    mockedAxios.post.mockImplementation(() =>
+    mockedHttp.post.mockImplementation(() =>
       Promise.resolve({ data: '{invalid: "json"' })
     )
 
@@ -141,7 +144,7 @@ describe('FileUploader', () => {
   })
 
   it('should throw an error when the server request fails', async () => {
-    mockedAxios.post.mockImplementation(() =>
+    mockedHttp.post.mockImplementation(() =>
       Promise.reject({ data: '{message: "Server error"}' })
     )
 

@@ -1,13 +1,6 @@
-import {
-  AxiosError,
-  AxiosInstance,
-  AxiosRequestConfig,
-  AxiosRequestHeaders,
-  AxiosResponse
-} from 'axios'
 import type * as https from 'https'
 import { createHttpsAgent } from '../platform'
-import { CsrfToken } from '..'
+import { CsrfToken } from '../types/CsrfToken'
 import { isAuthorizeFormRequired, isLogInRequired } from '../auth'
 import {
   AuthorizeError,
@@ -18,20 +11,31 @@ import {
   CertificateError,
   RefreshTokenRejectedError
 } from '../types/errors'
-import { SASjsRequest, HttpClient, VerboseMode } from '../types'
+import {
+  SASjsRequest,
+  HttpClient,
+  HttpError,
+  HttpRequestConfig,
+  HttpResponse,
+  VerboseMode
+} from '../types'
 import { parseWeboutResponse } from '../utils/parseWeboutResponse'
 import { prefixMessage } from '@sasjs/utils/error'
 import { SAS9AuthError } from '../types/errors/SAS9AuthError'
 import {
   parseGeneratedCode,
   parseSourceCode,
-  createAxiosInstance
+  createHttpClient,
+  HttpTransport,
+  getHeaderCI,
+  mergeHeadersCI,
+  setHeaderCI
 } from '../utils'
 import { InvalidSASjsCsrfError } from '../types/errors/InvalidSASjsCsrfError'
 import { getLogger, inspectValue } from '../utils/host'
 import { markResponseReceived, responseWasReceived } from './responseReceived'
 import { isNode } from '../utils/isNode'
-import { captureMockReadiness, installMockReadinessGate } from './mockReadiness'
+import { captureMockReadiness, resolveRequestUrl } from './mockReadiness'
 import { MockReadinessError } from '../types/errors/MockReadinessError'
 
 export class RequestClient implements HttpClient {
@@ -42,7 +46,7 @@ export class RequestClient implements HttpClient {
 
   protected csrfToken: CsrfToken = { headerName: '', value: '' }
   protected fileUploadCsrfToken: CsrfToken | undefined
-  protected httpClient!: AxiosInstance
+  protected httpClient!: HttpTransport
   private isRecoveringFromNetworkError = false
   private deploymentTransport = false
   private mockReadiness = captureMockReadiness()
@@ -135,9 +139,10 @@ export class RequestClient implements HttpClient {
       )
         throw new Error('Safe deployment requires fetch redirect support')
       this.httpClient.defaults.adapter = 'fetch'
-      ;(this.httpClient.defaults as any).fetchOptions = { redirect: 'error' }
+      this.httpClient.defaults.fetchOptions = { redirect: 'error' }
     }
     this.httpClient.interceptors.request.use((config) => {
+      config.headers = config.headers || {}
       if (
         config.data &&
         typeof config.data.getBuffer === 'function' &&
@@ -145,12 +150,14 @@ export class RequestClient implements HttpClient {
       ) {
         const boundary = config.data.getBoundary()
         config.data = config.data.getBuffer()
-        config.headers.set(
+        setHeaderCI(
+          config.headers,
           'Content-Type',
           `multipart/form-data; boundary=${boundary}`
         )
       }
-      const url = new URL(config.url || '', config.baseURL || base.href)
+      const resolvedUrl = resolveRequestUrl(config)
+      const url = new URL(resolvedUrl || '', base.href)
       if (
         url.origin !== base.origin ||
         /[\\\u0000-\u001f\u007f]/.test(config.url || '')
@@ -240,19 +247,15 @@ export class RequestClient implements HttpClient {
     overrideHeaders: { [key: string]: string | number } = {},
     debug: boolean = false
   ): Promise<{ result: T; etag: string; status: number }> {
-    const headers = {
-      ...this.getHeaders(accessToken, contentType),
-      ...overrideHeaders
-    }
+    const headers = mergeHeadersCI(
+      this.getHeaders(accessToken, contentType),
+      overrideHeaders
+    )
 
-    const requestConfig: AxiosRequestConfig = {
+    const requestConfig: HttpRequestConfig = {
       headers,
       responseType: contentType === 'text/plain' ? 'text' : 'json',
       withXSRFToken: true
-    }
-
-    if (contentType === 'text/plain') {
-      requestConfig.transformResponse = undefined
     }
 
     return this.httpClient
@@ -280,11 +283,8 @@ export class RequestClient implements HttpClient {
   }
 
   /**
-   * @param contentType  Newer version of Axios is more strict so if you don't
-   * set the contentType to `form data` while sending a FormData object
-   * application/json will be used by default, axios won’t treat it as FormData.
-   * Instead, it serializes data as JSON—resulting in a payload like
-   * {"sometable":{}} and we lose the multipart/form-data formatting.
+   * @param contentType When sending a `FormData` payload, pass `'multipart/form-data'`
+   * (or `'form data'`) so the request is serialized as multipart form data instead of JSON.
    */
   public async post<T>(
     url: string,
@@ -294,10 +294,10 @@ export class RequestClient implements HttpClient {
     overrideHeaders: { [key: string]: string | number } = {},
     additionalSettings: { [key: string]: string | number } = {}
   ): Promise<{ result: T; etag: string; status?: number }> {
-    const headers = {
-      ...this.getHeaders(accessToken, contentType),
-      ...overrideHeaders
-    }
+    const headers = mergeHeadersCI(
+      this.getHeaders(accessToken, contentType),
+      overrideHeaders
+    )
 
     return this.httpClient
       .post<T>(url, data, {
@@ -323,10 +323,10 @@ export class RequestClient implements HttpClient {
     accessToken: string | undefined,
     overrideHeaders: { [key: string]: string | number } = {}
   ): Promise<{ result: T; etag: string }> {
-    const headers = {
-      ...this.getHeaders(accessToken, 'application/json'),
-      ...overrideHeaders
-    }
+    const headers = mergeHeadersCI(
+      this.getHeaders(accessToken, 'application/json'),
+      overrideHeaders
+    )
 
     return this.httpClient
       .put<T>(url, data, { headers, withXSRFToken: true })
@@ -364,10 +364,10 @@ export class RequestClient implements HttpClient {
     accessToken?: string,
     overrideHeaders: { [key: string]: string | number } = {}
   ): Promise<{ result: T; etag: string; status: number }> {
-    const headers = {
-      ...this.getHeaders(accessToken, 'application/json'),
-      ...overrideHeaders
-    }
+    const headers = mergeHeadersCI(
+      this.getHeaders(accessToken, 'application/json'),
+      overrideHeaders
+    )
 
     return this.httpClient
       .patch<T>(url, data, { headers, withXSRFToken: true })
@@ -397,7 +397,7 @@ export class RequestClient implements HttpClient {
     return this.httpClient
       .post(url, content, {
         headers,
-        transformRequest: (requestBody) => requestBody
+        transformRequest: [(requestBody) => requestBody]
       })
       .then((response) => {
         throwIfError(response)
@@ -415,7 +415,7 @@ export class RequestClient implements HttpClient {
         }
       })
       .catch(async (e: any) => {
-        const response = e.response as AxiosResponse | undefined
+        const response = e.response as HttpResponse | undefined
 
         if (response?.status === 403 || response?.status === 449) {
           this.parseAndSetFileUploadCsrfToken(response)
@@ -434,7 +434,7 @@ export class RequestClient implements HttpClient {
 
         if (
           response ||
-          e?.isAxiosError ||
+          e?.isHttpError ||
           e instanceof LoginRequiredError ||
           e instanceof AuthorizeError ||
           e instanceof InvalidSASjsCsrfError
@@ -547,7 +547,7 @@ export class RequestClient implements HttpClient {
     return bodyLines.join('\n')
   }
 
-  private handleAxiosResponse = (response: AxiosResponse) => {
+  private handleHttpResponse = (response: HttpResponse) => {
     const { status, config, request, data } = response
 
     const reqHeaders = request?._header ?? 'Not provided\n'
@@ -568,7 +568,7 @@ ${resHeaders}${parsedResBody ? `\n\n${parsedResBody}` : ''}
     return response
   }
 
-  private handleAxiosError = (error: AxiosError) => {
+  private handleHttpError = (error: HttpError) => {
     if (error instanceof MockReadinessError || error?.code === 'ERR_CANCELED')
       throw error
     // Message indicating absent value.
@@ -585,8 +585,7 @@ ${resHeaders}${parsedResBody ? `\n\n${parsedResBody}` : ''}
 
     if (request) {
       fallbackRequest = {
-        _header:
-          request._header ?? request._currentRequest?._header ?? noValueMessage,
+        _header: request._header ?? noValueMessage,
         res: { rawHeaders: request.res?.rawHeaders ?? [noValueMessage] }
       }
     }
@@ -597,15 +596,15 @@ ${resHeaders}${parsedResBody ? `\n\n${parsedResBody}` : ''}
       request: fallbackRequest,
       config: config || {
         data: noValueMessage,
-        headers: {} as AxiosRequestHeaders
+        headers: {}
       },
       data: noValueMessage
     }
 
     const { status, request: req, data: resData } = fallbackResponse
-    const { _header: reqHeaders, res } = req
+    const { _header: reqHeaders, res } = req || fallbackRequest
 
-    const resHeaders = this.formatHeaders(res.rawHeaders)
+    const resHeaders = this.formatHeaders(res?.rawHeaders ?? [noValueMessage])
     const parsedResBody = this.parseInterceptedBody(resData)
 
     getLogger().info(`HTTP Request (first 50 lines):
@@ -617,7 +616,7 @@ HTTP Response (first 50 lines):
 ${resHeaders}${parsedResBody ? `\n\n${parsedResBody}` : ''}
 `)
 
-    return error
+    throw error
   }
 
   // Converts an array of strings into a single string with the following format:
@@ -650,12 +649,17 @@ ${resHeaders}${parsedResBody ? `\n\n${parsedResBody}` : ''}
    * @param errorCallBack - function that should be triggered on every HTTP response with the status different from 2**.
    */
   public enableVerboseMode = (
-    successCallBack = this.handleAxiosResponse,
-    errorCallBack = this.handleAxiosError
+    successCallBack: (response: HttpResponse) => HttpResponse = this
+      .handleHttpResponse,
+    errorCallBack: (error: HttpError) => HttpError = this.handleHttpError
   ) => {
     this.httpInterceptor = this.httpClient.interceptors.response.use(
       successCallBack,
-      errorCallBack
+      async (error) => {
+        // Verbose callbacks observe or transform failures, not recover them.
+        // Await also preserves a callback's own throw or rejected promise.
+        throw await errorCallBack(error)
+      }
     )
   }
 
@@ -693,7 +697,7 @@ ${resHeaders}${parsedResBody ? `\n\n${parsedResBody}` : ''}
     return headers
   }
 
-  protected parseAndSetFileUploadCsrfToken = (response: AxiosResponse) => {
+  protected parseAndSetFileUploadCsrfToken = (response: HttpResponse) => {
     const token = this.parseCsrfToken(response)
 
     if (token) {
@@ -701,7 +705,7 @@ ${resHeaders}${parsedResBody ? `\n\n${parsedResBody}` : ''}
     }
   }
 
-  protected parseAndSetCsrfToken = (response: AxiosResponse) => {
+  protected parseAndSetCsrfToken = (response: HttpResponse) => {
     const token = this.parseCsrfToken(response)
 
     if (token) {
@@ -709,7 +713,7 @@ ${resHeaders}${parsedResBody ? `\n\n${parsedResBody}` : ''}
     }
   }
 
-  private parseCsrfToken = (response: AxiosResponse): CsrfToken | undefined => {
+  private parseCsrfToken = (response: HttpResponse): CsrfToken | undefined => {
     const tokenHeader = (
       response.headers['x-csrf-header'] as string
     )?.toLowerCase()
@@ -730,11 +734,11 @@ ${resHeaders}${parsedResBody ? `\n\n${parsedResBody}` : ''}
     callback: any,
     debug: boolean = false
   ) => {
-    const response = e.response as AxiosResponse
+    const response = e.response as HttpResponse
 
     // A missing response may mean a write succeeded or a redirect was blocked.
     // Retrying would repeat an operation whose outcome is unknown.
-    if (this.deploymentTransport && !response && e.isAxiosError) {
+    if (this.deploymentTransport && !response && e.isHttpError) {
       throw markResponseReceived(e, false)
     }
 
@@ -807,7 +811,9 @@ ${resHeaders}${parsedResBody ? `\n\n${parsedResBody}` : ''}
       if (this.deploymentTransport) {
         const challenge = this.parseCsrfToken(response)
         const previous =
-          challenge && response.config.headers?.get(challenge.headerName)
+          challenge &&
+          response.config.headers &&
+          getHeaderCI(response.config.headers, challenge.headerName)
         if (
           !challenge?.headerName ||
           !/^x-[a-z0-9-]*(?:csrf|xsrf)[a-z0-9-]*$/.test(challenge.headerName) ||
@@ -818,7 +824,8 @@ ${resHeaders}${parsedResBody ? `\n\n${parsedResBody}` : ''}
         this.csrfToken = challenge
         try {
           const config = response.config
-          config.headers.set(challenge.headerName, challenge.value)
+          config.headers = config.headers || {}
+          setHeaderCI(config.headers, challenge.headerName, challenge.value)
           const retried = await this.httpClient.request(config)
           throwIfError(retried)
           return this.parseResponse(retried)
@@ -845,12 +852,12 @@ ${resHeaders}${parsedResBody ? `\n\n${parsedResBody}` : ''}
       else return
     }
 
-    if (e.isAxiosError && e.code === 'UNABLE_TO_VERIFY_LEAF_SIGNATURE') {
+    if (e.isHttpError && e.code === 'UNABLE_TO_VERIFY_LEAF_SIGNATURE') {
       throw markResponseReceived(new CertificateError(e.message), false)
     }
 
     if (
-      e.isAxiosError &&
+      e.isHttpError &&
       !response &&
       e.code === 'ERR_NETWORK' &&
       !this.isRecoveringFromNetworkError
@@ -898,7 +905,7 @@ ${resHeaders}${parsedResBody ? `\n\n${parsedResBody}` : ''}
     )
   }
 
-  protected parseResponse<T>(response: AxiosResponse<any>) {
+  protected parseResponse<T>(response: HttpResponse<any>) {
     const etag = response?.headers ? response.headers['etag'] : ''
     let parsedResponse
     let includeSAS9Log: boolean = false
@@ -941,20 +948,15 @@ ${resHeaders}${parsedResBody ? `\n\n${parsedResBody}` : ''}
     baseUrl: string,
     httpsAgentOptions?: https.AgentOptions
   ) {
-    // Node only: a browser has no https module, and axios uses XHR there.
+    // Node only: a browser has no https module, and uses native fetch.
     const httpsAgent =
       isNode() && httpsAgentOptions
         ? createHttpsAgent(httpsAgentOptions)
         : undefined
 
-    this.httpClient = createAxiosInstance(baseUrl, httpsAgent)
-    if (this.mockReadiness) {
-      installMockReadinessGate(this.httpClient, this.mockReadiness)
-    }
-
-    this.httpClient.defaults.validateStatus = (status) => {
-      return status >= 200 && status <= 401
-    }
+    this.httpClient = createHttpClient(baseUrl, httpsAgent, this.mockReadiness)
+    this.httpClient.defaults.validateStatus = (status) =>
+      status >= 200 && status <= 401
   }
 }
 
@@ -971,7 +973,7 @@ ${resHeaders}${parsedResBody ? `\n\n${parsedResBody}` : ''}
 const isTokenRefreshUrl = (url?: string) =>
   !!url && /(^|\/)auth\/refresh(\?|$)/.test(url)
 
-export const throwIfError = (response: AxiosResponse) => {
+export const throwIfError = (response: HttpResponse) => {
   try {
     throwForStatus(response)
   } catch (error) {
@@ -979,7 +981,7 @@ export const throwIfError = (response: AxiosResponse) => {
   }
 }
 
-const throwForStatus = (response: AxiosResponse) => {
+const throwForStatus = (response: HttpResponse) => {
   switch (response.status) {
     case 400:
       if (
@@ -1022,7 +1024,7 @@ const throwForStatus = (response: AxiosResponse) => {
   ) {
     throw new AuthorizeError(
       'Authorization required',
-      response.request.responseURL
+      response.request?.responseURL || ''
     )
   }
 
@@ -1034,7 +1036,7 @@ const throwForStatus = (response: AxiosResponse) => {
     throw new LoginRequiredError()
   }
   if (response.data?.auth_request) {
-    const authorizeRequestUrl = response.request.responseURL
+    const authorizeRequestUrl = response.request?.responseURL || ''
     throw new AuthorizeError(response.data.message, authorizeRequestUrl)
   }
 

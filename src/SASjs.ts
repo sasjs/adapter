@@ -1,114 +1,111 @@
-import { compareTimestamps, asyncForEach, validateInput } from './utils'
+import { validateInput } from './utils'
 import {
-  SASjsConfig,
-  UploadFile,
   EditContextInput,
   PollOptions,
-  LoginMechanism,
   VerboseMode,
   ErrorResponse,
-  LoginOptions,
-  LoginResult,
   ExecutionQuery,
-  Tables,
-  DeployProgress
+  DeployProgress,
+  SASjsConfig
 } from './types'
-import { SASViyaApiClient } from './SASViyaApiClient'
-import { SAS9ApiClient } from './SAS9ApiClient'
-import { SASjsApiClient, SASjsAuthResponse } from './SASjsApiClient'
-import {
-  apiBaseFromPathSASJS,
-  apiBasePrefix,
-  DEFAULT_API_BASE_PATH,
-  DEFAULT_PATH_SASJS,
-  STP_EXECUTE_SUFFIX
-} from './apiBasePath'
-import { AuthManager } from './auth'
-import { OnTokensRefreshed } from './auth/getTokens'
-import { AuthConfig } from './auth/AuthConfig'
+import type { SASViyaApiClient } from './SASViyaApiClient'
+import type { SASjsAuthResponse } from './SASjsApiClient'
+import type { OnTokensRefreshed } from './auth/getTokens'
+import type { AuthConfig } from './auth/AuthConfig'
 import {
   ServerType,
   MacroVar,
   ExtraResponseAttributes,
-  SasAuthResponse,
-  AuthConfigSas9
+  SasAuthResponse
 } from '@sasjs/utils/types'
 import { RequestClient } from './request/RequestClient'
-import { SasjsRequestClient } from './request/SasjsRequestClient'
+import SASjsBase, { ExecuteScriptParams } from './SASjsBase'
 import {
-  JobExecutor,
-  WebJobExecutor,
-  SasjsJobExecutor,
-  ComputeJobExecutor,
-  JesJobExecutor,
-  Sas9JobExecutor,
-  FileUploader
-} from './job-execution'
-import { AxiosResponse, AxiosError } from 'axios'
-import { validateForcedServicePack } from './utils/validateForcedServicePack'
-
-interface ExecuteScriptParams {
-  linesOfCode: string[]
-  fileName?: string
-  contextName?: string
-  runTime?: string
-  authConfig?: AuthConfig
-  /**
-   * @deprecated The credentials are appended to the `_program` query string,
-   * which SAS 9 only accepts when the platform is configured to allow URL
-   * credentials. See the "SAS 9 credentials" note in the README.
-   */
-  authConfigSas9?: AuthConfigSas9
-  debug?: boolean
-  onTokensRefreshed?: OnTokensRefreshed
-}
-
-const defaultConfig: SASjsConfig = {
-  serverUrl: '',
-  // The one name the adapter needs for SASjs Server: the mount its routes sit
-  // under. The stored-program endpoint under it is appended in the callers.
-  pathSASJS: DEFAULT_PATH_SASJS,
-  pathSAS9: '/SASStoredProcess/do',
-  pathSASViya: '/SASJobExecution',
-  appLoc: '/Public/seedapp',
-  serverType: ServerType.SasViya,
-  debug: false,
-  contextName: 'SAS Job Execution compute context',
-  useComputeApi: null,
-  loginMechanism: LoginMechanism.Default
-}
+  buildViyaClients,
+  executeViyaScript,
+  executeViyaRequest,
+  startViyaComputeJob
+} from './entries/viyaPlatform'
+import {
+  buildSas9Clients,
+  executeSas9Script,
+  executeSas9Request
+} from './entries/sas9Platform'
+import {
+  createSasjsRequestClient,
+  buildSasjsClients,
+  executeSasjsScript,
+  executeSasjsRequest,
+  startSasjsComputeJob
+} from './entries/serverPlatform'
 
 /**
  * SASjs is a JavaScript adapter for SAS.
  *
  */
-export default class SASjs {
-  private sasjsConfig: SASjsConfig = new SASjsConfig()
-  private jobsPath: string = ''
-  private sasViyaApiClient: SASViyaApiClient | null = null
-  private sas9ApiClient: SAS9ApiClient | null = null
-  private sasJSApiClient: SASjsApiClient | null = null
-  /** The mount the cached client was built for, so a change rebuilds it. */
-  private sasJSApiBasePath: string | null = null
-  private fileUploader: FileUploader | null = null
-  private authManager: AuthManager | null = null
-  private requestClient: RequestClient | null = null
-  private webJobExecutor: JobExecutor | null = null
-  private sasjsJobExecutor: JobExecutor | null = null
-  private computeJobExecutor: JobExecutor | null = null
-  private jesJobExecutor: JobExecutor | null = null
-  private sas9JobExecutor: JobExecutor | null = null
-  constructor(config?: Partial<SASjsConfig>) {
-    this.sasjsConfig = {
-      ...defaultConfig,
-      ...config
-    }
-
-    this.setupConfiguration()
+class SASjsImpl extends SASjsBase {
+  protected createRequestClient(): RequestClient {
+    return this.sasjsConfig.serverType === ServerType.Sasjs
+      ? createSasjsRequestClient(this.sasjsConfig)
+      : super.createRequestClient()
   }
 
-  public getCsrfToken(type: 'general' | 'file' = 'general') {
-    return this.requestClient?.getCsrfToken(type)
+  /**
+   * Builds the platform-specific API clients and job executors for the
+   * configured server type. Kept separate from setupConfiguration so a
+   * platform facade can supply its own set without touching the shared setup.
+   */
+  protected setupPlatformClients(
+    requestClient: RequestClient,
+    apiBasePath: string
+  ) {
+    this.sasViyaApiClient ??= null
+    this.sas9ApiClient ??= null
+    this.sasJSApiClient ??= null
+    this.sasJSApiBasePath ??= null
+
+    const viya = buildViyaClients(
+      this.sasjsConfig,
+      this.jobsPath,
+      requestClient,
+      this.sasViyaApiClient,
+      this.sasjsConfig.serverType === ServerType.SasViya
+    )
+    this.sasViyaApiClient = viya.sasViyaApiClient
+    this.webJobExecutor = viya.webJobExecutor
+    this.computeJobExecutor = viya.computeJobExecutor
+    this.jesJobExecutor = viya.jesJobExecutor
+
+    const sas9 = buildSas9Clients(
+      this.sasjsConfig,
+      this.jobsPath,
+      requestClient,
+      this.sas9ApiClient,
+      this.sasjsConfig.serverType === ServerType.Sas9,
+      false
+    )
+    this.sas9ApiClient = sas9.sas9ApiClient
+    this.sas9JobExecutor = sas9.sas9JobExecutor
+
+    const sasjs = buildSasjsClients(
+      this.sasjsConfig,
+      this.jobsPath,
+      requestClient,
+      apiBasePath,
+      this.sasJSApiClient,
+      this.sasJSApiBasePath,
+      this.sasjsConfig.serverType === ServerType.Sasjs
+    )
+    this.sasJSApiClient = sasjs.sasJSApiClient
+    this.sasJSApiBasePath = sasjs.sasJSApiBasePath
+    this.sasjsJobExecutor = sasjs.sasjsJobExecutor
+  }
+
+  protected async resendPlatformWaitingRequests() {
+    await this.webJobExecutor?.resendWaitingRequests()
+    await this.computeJobExecutor?.resendWaitingRequests()
+    await this.jesJobExecutor?.resendWaitingRequests()
+    await this.sasjsJobExecutor?.resendWaitingRequests()
   }
 
   /**
@@ -122,16 +119,7 @@ export default class SASjs {
    * @param debug - (optional) if true, global debug config will be overriden
    * @param onTokensRefreshed - (optional, SAS Viya only) callback invoked with the rotated token pair after a successful internal refresh, so consumers that persist tokens can store the new pair.
    */
-  public async executeScript({
-    linesOfCode,
-    fileName,
-    contextName,
-    runTime,
-    authConfig,
-    authConfigSas9,
-    debug,
-    onTokensRefreshed
-  }: ExecuteScriptParams) {
+  public async executeScript(params: ExecuteScriptParams) {
     this.isMethodSupported('executeScript', [
       ServerType.Sas9,
       ServerType.Sasjs,
@@ -139,52 +127,20 @@ export default class SASjs {
     ])
 
     if (this.sasjsConfig.serverType === ServerType.Sas9) {
-      if (!authConfigSas9)
-        throw new Error('Auth config for sas9 is not provided')
-
-      return await this.sas9ApiClient?.executeScript(
-        linesOfCode,
-        authConfigSas9.userName,
-        authConfigSas9.password
-      )
+      return await executeSas9Script(this.sas9ApiClient, params)
     }
 
     if (this.sasjsConfig.serverType === ServerType.Sasjs) {
-      return await this.sasJSApiClient?.executeScript(
-        linesOfCode.join('\n'),
-        runTime,
-        authConfig
-      )
+      return await executeSasjsScript(this.sasJSApiClient, params)
     }
 
     if (this.sasjsConfig.serverType === ServerType.SasViya) {
-      contextName = contextName || this.sasjsConfig.contextName
-
-      if (!contextName) {
-        throw new Error(
-          'Context name is undefined. Please set a `contextName` in your SASjs or override config.'
-        )
-      }
-
-      if (!fileName) {
-        throw new Error(
-          'File name is required in case of SAS VIYA. Please provide a `fileName`.'
-        )
-      }
-
-      return await this.sasViyaApiClient!.executeScript(
-        fileName,
-        linesOfCode,
-        contextName,
-        authConfig,
-        null,
-        debug ? debug : this.sasjsConfig.debug,
-        false,
-        true,
-        undefined,
-        false,
-        undefined,
-        onTokensRefreshed
+      return await executeViyaScript(
+        {
+          sasjsConfig: this.sasjsConfig,
+          sasViyaApiClient: this.sasViyaApiClient
+        },
+        params
       )
     }
   }
@@ -563,7 +519,7 @@ export default class SASjs {
     this.isMethodSupported('createJobDefinition', [ServerType.SasViya])
 
     if (sasApiClient)
-      return await sasApiClient!.createJobDefinition(
+      return await sasApiClient.createJobDefinition(
         jobName,
         code,
         parentFolderPath,
@@ -653,156 +609,14 @@ export default class SASjs {
   }
 
   /**
-   * Returns the current SASjs configuration.
-   *
-   */
-  public getSasjsConfig() {
-    return this.sasjsConfig
-  }
-
-  /**
-   * Returns the username of the user currently logged in.
-   *
-   */
-  public getUserName() {
-    return this.authManager!.userName
-  }
-
-  /**
-   * Sets the SASjs configuration.
-   * @param config - SASjs configuration.
-   */
-  public async setSASjsConfig(config: Partial<SASjsConfig>) {
-    this.sasjsConfig = {
-      ...this.sasjsConfig,
-      ...config
-    }
-
-    this.setupConfiguration()
-  }
-
-  /**
-   * The mount every SASjs Server route sits under, normalised.
-   *
-   * This is the read side of `pathSASJS`, and the only place the value is
-   * interpreted: one leading slash, no trailing one (`/api/` and ` api/ ` are
-   * both `/api`), a value carrying the stored-program endpoint
-   * (`/api/stp/execute`) is read as the mount it names, and absent or empty
-   * means `/SASjsApi`. A root mount is `/` - a proxy that puts the API at the
-   * origin - and a caller concatenating onto it contributes `''` for that
-   * case rather than the value verbatim, because `${serverUrl}/` + `/stp/...`
-   * is a doubled slash and a different URL to a proxy.
-   *
-   * A Viya or SAS 9 project has no such mount: neither server type reads
-   * `pathSASJS`, so this answers the default `/SASjsApi` for them.
-   *
-   * Public so a consumer that composes a URL by hand - `<mount>/stp/execute`
-   * for a `?_program=` link, or a route it builds for the drive and info
-   * endpoints - asks the adapter instead of re-implementing the normalisation
-   * or deep-importing the `apiBasePath` module. Note that
-   * `getSasjsConfig().pathSASJS` is not this value: it reads back as configured,
-   * or `/SASjsApi` when it was never set (the constructor's default), so a
-   * caller cannot tell a defaulted value from one configured as `/SASjsApi`
-   * there - this accessor is the answer to what the mount is.
-   */
-  public getApiBasePath(): string {
-    // Only a SASjs Server project has this mount; a Viya or SAS 9 project never
-    // reads the value.
-    if (this.sasjsConfig.serverType !== ServerType.Sasjs)
-      return DEFAULT_API_BASE_PATH
-
-    return apiBaseFromPathSASJS(this.sasjsConfig.pathSASJS)
-  }
-
-  /**
    * Sets the debug state. Turning this on will enable additional logging in the adapter.
    * @param value - boolean indicating debug state (on/off).
    */
   public setDebugState(value: boolean) {
-    this.sasjsConfig.debug = value
+    super.setDebugState(value)
     if (this.sasViyaApiClient) {
       this.sasViyaApiClient.debug = value
     }
-  }
-
-  /**
-   * Checks whether a session is active, or login is required.
-   * @returns - a promise which resolves with an object containing two values - a boolean `isLoggedIn`, and a string `userName`.
-   */
-  public async checkSession() {
-    return this.authManager!.checkSession()
-  }
-
-  /**
-   * Logs into the SAS server with the supplied credentials.
-   * @param username - a string representing the username.
-   * @param password - a string representing the password.
-   * @param clientId - a string representing the client ID.
-   */
-  public async logIn(
-    username?: string,
-    password?: string,
-    clientId?: string,
-    options: LoginOptions = {}
-  ): Promise<LoginResult> {
-    if (this.sasjsConfig.loginMechanism === LoginMechanism.Default) {
-      if (!username || !password)
-        throw new Error(
-          'A username and password are required when using the default login mechanism.'
-        )
-
-      return this.authManager!.logIn(username, password)
-    }
-
-    if (typeof window === typeof undefined) {
-      throw new Error(
-        'The redirected login mechanism is only available for use in the browser.'
-      )
-    }
-
-    return this.authManager!.redirectedLogIn(options)
-  }
-
-  /**
-   * Logs out of the configured SAS server.
-   */
-  public logOut() {
-    return this.authManager!.logOut()
-  }
-
-  /**
-   * Uploads a file to the given service.
-   * @param sasJob - the path to the SAS program (ultimately resolves to
-   *  the SAS `_program` parameter to run a Job Definition or SAS 9 Stored
-   *  Process). Is prepended at runtime with the value of `appLoc`.
-   * @param files - array of files to be uploaded, including File object and file name.
-   * @param params - request URL parameters.
-   * @param config - provide any changes to the config here, for instance to
-   * enable/disable `debug`. Any change provided will override the global config,
-   * for that particular function call.
-   * @param loginRequiredCallback - a function that is called if the
-   * user is not logged in (eg to display a login form). The request will be
-   * resubmitted after successful login.
-   */
-  public async uploadFile(
-    sasJob: string,
-    files: UploadFile[],
-    params: { [key: string]: any } | null,
-    config: { [key: string]: any } = {},
-    loginRequiredCallback?: () => any
-  ) {
-    config = {
-      ...this.sasjsConfig,
-      ...config
-    }
-    const data = { files, params }
-
-    return await this.fileUploader!.execute(
-      sasJob,
-      data,
-      config,
-      loginRequiredCallback
-    )
   }
 
   /**
@@ -850,7 +664,8 @@ export default class SASjs {
     // status is true if the data passes validation checks above
     if (validationResult.status) {
       if (config.serverType === ServerType.Sasjs) {
-        return await this.sasjsJobExecutor!.execute(
+        return await executeSasjsRequest(
+          this.sasjsJobExecutor,
           sasJob,
           data,
           config,
@@ -858,40 +673,33 @@ export default class SASjs {
           authConfig,
           extraResponseAttributes
         )
-      } else if (
-        config.serverType === ServerType.SasViya &&
-        config.useComputeApi !== undefined &&
-        config.useComputeApi !== null
-      ) {
-        if (config.useComputeApi) {
-          return await this.computeJobExecutor!.execute(
-            sasJob,
-            data,
-            config,
-            loginRequiredCallback,
-            authConfig
-          )
-        } else {
-          if (!config.contextName)
-            config = {
-              ...config,
-              contextName: 'SAS Job Execution compute context'
-            }
-          return await this.jesJobExecutor!.execute(
-            sasJob,
-            data,
-            config,
-            loginRequiredCallback,
-            authConfig,
-            extraResponseAttributes
-          )
-        }
-      } else if (
-        config.serverType === ServerType.Sas9 &&
-        config.username &&
-        config.password
-      ) {
-        return await this.sas9JobExecutor!.execute(sasJob, data, config)
+      } else if (config.serverType === ServerType.SasViya) {
+        return await executeViyaRequest(
+          {
+            webJobExecutor: this.webJobExecutor,
+            computeJobExecutor: this.computeJobExecutor,
+            jesJobExecutor: this.jesJobExecutor
+          },
+          sasJob,
+          data,
+          config,
+          loginRequiredCallback,
+          authConfig,
+          extraResponseAttributes
+        )
+      } else if (config.serverType === ServerType.Sas9) {
+        return await executeSas9Request(
+          {
+            sas9JobExecutor: this.sas9JobExecutor,
+            webJobExecutor: this.webJobExecutor
+          },
+          sasJob,
+          data,
+          config,
+          loginRequiredCallback,
+          authConfig,
+          extraResponseAttributes
+        )
       } else {
         return await this.webJobExecutor!.execute(
           sasJob,
@@ -928,157 +736,22 @@ export default class SASjs {
     onProgress?: (progress: DeployProgress) => void
   ) {
     this.isMethodSupported('deployServicePack', [ServerType.SasViya])
-    const tokenProvider =
-      typeof accessToken === 'function' ? accessToken : undefined
-    const staticToken =
-      typeof accessToken === 'string' ? accessToken : undefined
-
-    let sasApiClient: any = null
-
-    if (serverUrl !== undefined || appLoc !== undefined) {
-      if (serverUrl === undefined) serverUrl = this.sasjsConfig.serverUrl
-      if (appLoc === undefined) appLoc = this.sasjsConfig.appLoc
-
-      if (this.sasjsConfig.serverType === ServerType.SasViya) {
-        sasApiClient = new SASViyaApiClient(
-          serverUrl,
-          appLoc,
-          this.sasjsConfig.contextName,
-          serverUrl === this.sasjsConfig.serverUrl
-            ? this.requestClient!
-            : new RequestClient(serverUrl, this.sasjsConfig.httpsAgentOptions)
-        )
-        sasApiClient.debug = this.sasjsConfig.debug
-      } else if (this.sasjsConfig.serverType === ServerType.Sas9) {
-        sasApiClient = new SAS9ApiClient(
-          serverUrl,
-          this.jobsPath,
-          this.sasjsConfig.httpsAgentOptions
-        )
-      }
-    } else {
-      let sasClientConfig: any = null
-
-      if (this.sasjsConfig.serverType === ServerType.SasViya) {
-        sasClientConfig = this.sasViyaApiClient!.getConfig()
-      } else if (this.sasjsConfig.serverType === ServerType.Sas9) {
-        sasClientConfig = this.sas9ApiClient!.getConfig()
-      }
-
-      serverUrl = sasClientConfig.serverUrl
-      appLoc = sasClientConfig.rootFolderName as string
-    }
-
-    const safeServer = (() => {
-      try {
-        const origin = new URL(
-          serverUrl || (typeof location !== 'undefined' ? location.href : '')
-        )
-        return (
-          (origin.protocol === 'https:' || origin.protocol === 'http:') &&
-          !origin.username &&
-          !origin.password &&
-          !origin.search &&
-          !origin.hash
-        )
-      } catch {
-        return false
-      }
-    })()
-    if (isForced && !safeServer)
-      throw new Error('Invalid deployment server URL')
-
-    if (isForced) {
-      validateForcedServicePack(appLoc!, serviceJson)
-      const deploymentClient = new RequestClient(
-        serverUrl!,
-        this.sasjsConfig.httpsAgentOptions
-      )
-      if (serverUrl === this.sasjsConfig.serverUrl)
-        deploymentClient.copyCsrfFrom(this.requestClient!)
-      deploymentClient.restrictDeploymentTransport()
-      let api = new SASViyaApiClient(
-        serverUrl!,
-        appLoc!,
-        this.sasjsConfig.contextName,
-        deploymentClient
-      )
-      if (tokenProvider) api = api.withAccessTokenProvider(tokenProvider)
-      this.sasViyaApiClient?.invalidateFolderCache()
-      try {
-        const { parentId, recycled } = await api.recycleDeploymentFolder(
-          appLoc!,
-          staticToken
-        )
-        try {
-          const parent = appLoc!.slice(0, appLoc!.lastIndexOf('/'))
-          const name = appLoc!.slice(appLoc!.lastIndexOf('/') + 1)
-          const root = await api.createFolder(
-            name,
-            parent,
-            `/folders/folders/${parentId}`,
-            staticToken,
-            false
-          )
-          if (
-            !root ||
-            root.name !== name ||
-            root.parentFolderUri !== `/folders/folders/${parentId}` ||
-            root.type !== 'folder' ||
-            typeof root.id !== 'string' ||
-            !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
-              root.id
-            )
-          )
-            throw new Error('Invalid created app folder identity')
-          await this.createFoldersAndServices(
-            appLoc!,
-            serviceJson.members,
-            staticToken,
-            api,
-            false,
-            {
-              onProgress,
-              index: 0,
-              total: countMembers(serviceJson.members),
-              strict: true
-            },
-            `/folders/folders/${root.id}`
-          )
-        } catch (e) {
-          const recovery = recycled
-            ? `Original folder ${recycled.identity} is in recycle bin ${recycled.binId} as '${recycled.recycleName}'.`
-            : 'No prior folder was recycled.'
-          throw new Error(
-            `Deployment may be partial at ${appLoc}. ${recovery} ${e instanceof Error ? e.message : String(e)}`
-          )
-        }
-      } finally {
-        this.sasViyaApiClient?.invalidateFolderCache()
-      }
-      return
-    }
-
-    // members of type 'folder' should be processed first
-    if (serviceJson.members[0]?.members) {
-      serviceJson.members[0].members.sort((member: { type: string }) =>
-        member.type === 'folder' ? -1 : 1
-      )
-    }
-
-    const members = serviceJson.members
-
-    if (tokenProvider)
-      sasApiClient = (
-        sasApiClient || this.sasViyaApiClient!
-      ).withAccessTokenProvider(tokenProvider)
-    await this.createFoldersAndServices(
+    const { deployViyaServicePack } = await import('./entries/viyaDeploy')
+    await deployViyaServicePack(
+      {
+        sasjsConfig: this.sasjsConfig,
+        requestClient: this.requestClient,
+        sasViyaApiClient: this.sasViyaApiClient,
+        createFolder: this.createFolder.bind(this),
+        createFile: this.createFile.bind(this),
+        createJobDefinition: this.createJobDefinition.bind(this)
+      },
+      serviceJson,
       appLoc,
-      members,
-      staticToken,
-      sasApiClient,
+      serverUrl,
+      accessToken,
       isForced,
-      { onProgress, index: 0, total: countMembers(members), strict: false }
+      onProgress
     )
   }
 
@@ -1133,411 +806,44 @@ export default class SASjs {
     // is a file in the drive, triggered by path. The result carries the same
     // `links` a Viya compute job does, so polling and log retrieval are shared.
     if (this.sasjsConfig.serverType === ServerType.Sasjs)
-      return this.sasJSApiClient?.startComputeJob(
+      return startSasjsComputeJob(
+        this.sasJSApiClient,
         sasJob,
         data,
         config,
         authConfig,
-        !!waitForResult,
+        waitForResult,
         pollOptions,
         printPid,
         variables,
         onTokensRefreshed
       )
 
-    if (!config.contextName) {
-      throw new Error(
-        'Context name is undefined. Please set a `contextName` in your SASjs or override config.'
-      )
-    }
-
-    return this.sasViyaApiClient?.executeComputeJob(
+    return await startViyaComputeJob(
+      { sasViyaApiClient: this.sasViyaApiClient },
       sasJob,
-      config.contextName,
-      config.debug,
       data,
+      config,
       authConfig,
-      !!waitForResult,
-      false,
+      waitForResult,
       pollOptions,
       printPid,
       variables,
       onTokensRefreshed
     )
   }
-
-  private resendWaitingRequests = async () => {
-    await this.webJobExecutor?.resendWaitingRequests()
-    await this.computeJobExecutor?.resendWaitingRequests()
-    await this.jesJobExecutor?.resendWaitingRequests()
-    await this.fileUploader?.resendWaitingRequests()
-    await this.sasjsJobExecutor?.resendWaitingRequests()
-  }
-
-  /**
-   * Fetches content of the log file
-   * @param logUrl - url of the log file.
-   * @param accessToken - an access token for an authorised user.
-   */
-  public async fetchLogFileContent(logUrl: string, accessToken?: string) {
-    return await this.requestClient!.get(logUrl, accessToken).then((res) => {
-      if (!res)
-        return Promise.reject(
-          new ErrorResponse(
-            'Error while fetching log. Response was not provided.'
-          )
-        )
-
-      try {
-        const result = JSON.stringify(res.result)
-
-        return result
-      } catch (err) {
-        return Promise.reject(
-          new ErrorResponse(
-            'Error while fetching log. The result is not valid.',
-            err
-          )
-        )
-      }
-    })
-  }
-
-  /**
-   * this method returns an array of SASjsRequest
-   * @returns SASjsRequest[]
-   */
-  public getSasRequests() {
-    const requests = [...this.requestClient!.getRequests()]
-    const sortedRequests = requests.sort(compareTimestamps)
-    return sortedRequests
-  }
-
-  public clearSasRequests() {
-    this.requestClient!.clearRequests()
-  }
-
-  private setupConfiguration() {
-    if (
-      this.sasjsConfig.serverUrl === undefined ||
-      this.sasjsConfig.serverUrl === ''
-    ) {
-      if (typeof location !== 'undefined') {
-        let url = `${location.protocol}//${location.hostname}`
-
-        if (location.port) url = `${url}:${location.port}`
-
-        this.sasjsConfig.serverUrl = url
-      } else {
-        this.sasjsConfig.serverUrl = ''
-      }
-    }
-
-    if (this.sasjsConfig.serverUrl.slice(-1) === '/') {
-      this.sasjsConfig.serverUrl = this.sasjsConfig.serverUrl.slice(0, -1)
-    }
-
-    if (!this.requestClient) {
-      const RequestClientClass =
-        this.sasjsConfig.serverType === ServerType.Sasjs
-          ? SasjsRequestClient
-          : RequestClient
-      this.requestClient = new RequestClientClass(
-        this.sasjsConfig.serverUrl,
-        this.sasjsConfig.httpsAgentOptions,
-        this.sasjsConfig.requestHistoryLimit,
-        this.sasjsConfig.verbose
-      )
-    } else {
-      this.requestClient.setConfig(
-        this.sasjsConfig.serverUrl,
-        this.sasjsConfig.httpsAgentOptions
-      )
-    }
-
-    // A path the executors append `?_program=` to. Viya and SAS 9 name that
-    // endpoint outright, so their value is used as it stands; `pathSASJS` names
-    // the mount, and the endpoint under it is hard-coded here so a caller cannot
-    // point the two at different places.
-    const apiBasePath = this.getApiBasePath()
-
-    this.jobsPath =
-      this.sasjsConfig.serverType === ServerType.SasViya
-        ? this.sasjsConfig.pathSASViya
-        : this.sasjsConfig.serverType === ServerType.Sas9
-          ? this.sasjsConfig.pathSAS9
-          : // a root mount would otherwise compose '//stp/execute'
-            `${apiBasePrefix(apiBasePath)}${STP_EXECUTE_SUFFIX}`
-
-    this.authManager = new AuthManager(
-      this.sasjsConfig.serverUrl,
-      this.sasjsConfig.serverType!,
-      this.requestClient,
-      this.resendWaitingRequests,
-      apiBasePath
-    )
-
-    if (this.sasjsConfig.serverType === ServerType.SasViya) {
-      if (this.sasViyaApiClient) {
-        this.sasViyaApiClient!.setConfig(
-          this.sasjsConfig.serverUrl,
-          this.sasjsConfig.appLoc
-        )
-      } else {
-        this.sasViyaApiClient = new SASViyaApiClient(
-          this.sasjsConfig.serverUrl,
-          this.sasjsConfig.appLoc,
-          this.sasjsConfig.contextName,
-          this.requestClient
-        )
-      }
-
-      this.sasViyaApiClient.debug = this.sasjsConfig.debug
-    }
-
-    if (this.sasjsConfig.serverType === ServerType.Sas9) {
-      if (this.sas9ApiClient) {
-        this.sas9ApiClient!.setConfig(this.sasjsConfig.serverUrl)
-      } else {
-        this.sas9ApiClient = new SAS9ApiClient(
-          this.sasjsConfig.serverUrl,
-          this.jobsPath,
-          this.sasjsConfig.httpsAgentOptions
-        )
-      }
-    }
-
-    if (this.sasjsConfig.serverType === ServerType.Sasjs) {
-      if (!this.sasJSApiClient || this.sasJSApiBasePath !== apiBasePath) {
-        this.sasJSApiClient = new SASjsApiClient(
-          this.requestClient,
-          apiBasePath
-        )
-        this.sasJSApiBasePath = apiBasePath
-      }
-    }
-
-    this.fileUploader = new FileUploader(
-      this.sasjsConfig.serverUrl,
-      this.sasjsConfig.serverType!,
-      this.jobsPath,
-      this.requestClient
-    )
-
-    this.webJobExecutor = new WebJobExecutor(
-      this.sasjsConfig.serverUrl,
-      this.sasjsConfig.serverType!,
-      this.jobsPath,
-      this.requestClient,
-      this.sasViyaApiClient!
-    )
-
-    this.sasjsJobExecutor = new SasjsJobExecutor(
-      this.sasjsConfig.serverUrl,
-      this.jobsPath,
-      this.requestClient
-    )
-
-    this.sas9JobExecutor = new Sas9JobExecutor(
-      this.sasjsConfig.serverUrl,
-      this.sasjsConfig.serverType!,
-      this.jobsPath,
-      this.requestClient,
-      this.sasjsConfig.httpsAgentOptions
-    )
-
-    this.computeJobExecutor = new ComputeJobExecutor(
-      this.sasjsConfig.serverUrl,
-      this.sasViyaApiClient!
-    )
-
-    this.jesJobExecutor = new JesJobExecutor(
-      this.sasjsConfig.serverUrl,
-      this.sasViyaApiClient!
-    )
-  }
-
-  private async createFoldersAndServices(
-    parentFolder: string,
-    membersJson: any[],
-    accessToken?: string,
-    sasApiClient?: SASViyaApiClient,
-    isForced?: boolean,
-    progress: DeployProgressState = {
-      index: 0,
-      total: countMembers(membersJson),
-      strict: false
-    },
-    parentFolderUri?: string
-  ) {
-    await asyncForEach(membersJson, async (member: any) => {
-      let childUri: string | undefined
-      switch (member.type) {
-        case 'folder': {
-          reportMember(progress, 'folder', member.name, parentFolder)
-          const folder = await this.createFolder(
-            member.name,
-            parentFolder,
-            parentFolderUri,
-            accessToken,
-            sasApiClient,
-            isForced
-          )
-          if (progress.strict) {
-            if (
-              !folder ||
-              folder.name !== member.name ||
-              folder.parentFolderUri !== parentFolderUri ||
-              folder.type !== 'folder' ||
-              typeof folder.id !== 'string' ||
-              !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
-                folder.id
-              )
-            )
-              throw new Error('Invalid created folder identity')
-          }
-          childUri = folder?.id ? `/folders/folders/${folder.id}` : undefined
-          break
-        }
-        case 'file':
-          reportMember(progress, 'file', member.name, parentFolder)
-          await this.createFile(
-            member.name,
-            member.code,
-            parentFolder,
-            parentFolderUri,
-            accessToken,
-            sasApiClient
-          )
-          break
-        case 'service': {
-          reportMember(progress, 'service', member.name, parentFolder)
-          const response = await this.createJobDefinition(
-            member.name,
-            member.code,
-            parentFolder,
-            parentFolderUri,
-            accessToken,
-            sasApiClient
-          )
-          if (progress.strict && (!response || response.status !== 201))
-            throw new Error('Job definition creation did not return success')
-          break
-        }
-        default:
-          throw new Error(`Unidentified member '${member.name}' provided.`)
-      }
-      if (member.type === 'folder' && member.members && member.members.length)
-        await this.createFoldersAndServices(
-          `${parentFolder}/${member.name}`,
-          member.members,
-          accessToken,
-          sasApiClient,
-          isForced,
-          progress,
-          childUri
-        )
-    })
-  }
-
-  private isMethodSupported(method: string, serverTypes: ServerType[]) {
-    if (
-      !this.sasjsConfig.serverType ||
-      !serverTypes.includes(this.sasjsConfig.serverType)
-    ) {
-      throw new Error(
-        `Method '${method}' is only supported on ${serverTypes.join(
-          ', '
-        )} servers.`
-      )
-    }
-  }
-
-  /**
-   * Enables verbose mode that will log a summary of every HTTP response.
-   * @param successCallBack - function that should be triggered on every HTTP response with the status 2**.
-   * @param errorCallBack - function that should be triggered on every HTTP response with the status different from 2**.
-   */
-  public enableVerboseMode(
-    successCallBack?: (response: AxiosResponse) => AxiosResponse,
-    errorCallBack?: (response: AxiosError) => AxiosError
-  ) {
-    this.requestClient?.enableVerboseMode(successCallBack, errorCallBack)
-  }
-
-  /**
-   * Turns off verbose mode to log every HTTP response.
-   */
-  public disableVerboseMode() {
-    this.requestClient?.disableVerboseMode()
-  }
-
-  /**
-   * Sets verbose mode.
-   * @param verboseMode - value of the verbose mode, can be true, false or bleached(without extra colors).
-   */
-  public setVerboseMode = (verboseMode: VerboseMode) => {
-    this.requestClient?.setVerboseMode(verboseMode)
-  }
-
-  /**
-   * Create a tables class containing one or more tables to be sent to
-   * SAS.
-   * @param table - initial table data
-   * @param macroName - macro name
-   * @returns Tables class
-   */
-  Tables(table: Record<string, any>, macroName: string) {
-    return new Tables(table, macroName)
-  }
-}
-/**
- * Position of a deploy, threaded through the recursive walk.
- *
- * A mutable state object rather than return values: the walk is depth-first and
- * the counter has to survive the recursion, and the total is known before the
- * first member is written (see countMembers).
- */
-interface DeployProgressState {
-  onProgress?: (progress: DeployProgress) => void
-  index: number
-  total: number
-  strict: boolean
 }
 
-/**
- * Counts every member of a service pack, at every depth.
- *
- * Folders are counted as well as their children, because the deploy writes the
- * folder itself before recursing - one `onProgress` call per member, so the
- * total is exactly the number of calls the deploy will make.
- */
-const countMembers = (members: any[] = []): number =>
-  members.reduce(
-    (count, member) =>
-      count + 1 + (member.members ? countMembers(member.members) : 0),
-    0
-  )
-
-/**
- * Reports one member immediately before it is written.
- *
- * Emitted per case rather than before the switch so an unidentified member
- * throws without first announcing a write that will not happen.
- */
-const reportMember = (
-  progress: DeployProgressState,
-  type: DeployProgress['type'],
-  name: string,
-  parentFolder: string
-) => {
-  const index = ++progress.index
-
-  progress.onProgress?.({
-    type,
-    name,
-    parentFolder,
-    index,
-    total: progress.total
-  })
-}
+// The root constructor still uses the full synchronous implementation. Its
+// shared instance type lets a type-only root import describe any facade while
+// retaining protected hooks for downstream subclasses.
+type SASjs = Pick<
+  InstanceType<typeof SASjsImpl>,
+  keyof InstanceType<typeof SASjsImpl>
+> &
+  SASjsBase
+const SASjs: {
+  new (config?: Partial<SASjsConfig>): SASjs
+  readonly prototype: SASjs
+} = SASjsImpl
+export default SASjs

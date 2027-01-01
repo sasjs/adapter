@@ -1,6 +1,5 @@
 import { RequestClient } from './RequestClient'
-import { AxiosResponse } from 'axios'
-import { SasjsParsedResponse } from '../types'
+import { HttpResponse, SasjsParsedResponse } from '../types'
 
 /**
  * Specific request client for SASJS.
@@ -23,7 +22,7 @@ export class SasjsRequestClient extends RequestClient {
     return headers
   }
 
-  protected parseResponse<T>(response: AxiosResponse<any>) {
+  protected parseResponse<T>(response: HttpResponse<any>) {
     const etag = response?.headers ? response.headers['etag'] : ''
     let parsedResponse = {}
     let webout, log, printOutput

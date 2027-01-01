@@ -1,4 +1,4 @@
-import { Job } from '../..'
+import { Job } from '../../types'
 import { RequestClient } from '../../request/RequestClient'
 import { fetchLog } from '../../utils'
 import { WriteStream } from '../../types'

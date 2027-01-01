@@ -1,5 +1,3 @@
-jest.unmock('axios')
-
 import { createServer, Server } from 'http'
 import { AddressInfo } from 'net'
 import { RequestClient } from '../request/RequestClient'

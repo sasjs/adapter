@@ -1,6 +1,19 @@
-import * as SASjsModule from '@sasjs/adapter'
-const SASjsImport = (SASjsModule as any).default || SASjsModule
-const SASjs = SASjsImport.default || SASjsImport
+import type SASjs from '@sasjs/adapter'
+
+async function loadAdapterClass(): Promise<typeof SASjs> {
+  if (import.meta.env.VITE_ADAPTER_FACADE === 'viya') {
+    return (await import('@sasjs/adapter/viya')).default
+  }
+  if (import.meta.env.VITE_ADAPTER_FACADE === 'sas9') {
+    return (await import('@sasjs/adapter/sas9')).default
+  }
+  if (import.meta.env.VITE_ADAPTER_FACADE === 'server') {
+    return (await import('@sasjs/adapter/server')).default
+  }
+  const SASjsModule = await import('@sasjs/adapter')
+  const SASjsImport = (SASjsModule as any).default || SASjsModule
+  return SASjsImport.default || SASjsImport
+}
 
 import { appContext } from './core/AppContext'
 import { type ConfigWithCredentials, loadConfig } from './config/loader'
@@ -37,7 +50,8 @@ async function init() {
     const config = await loadConfig()
 
     // Initialize adapter
-    const adapter = new SASjs(config.sasJsConfig)
+    const SASjsClass = await loadAdapterClass()
+    const adapter = new SASjsClass(config.sasJsConfig)
     // Publish the fully initialized context only after the session check. Partial
     // context updates notify subscribers and would render a premature login form.
     let isLoggedIn = false
@@ -77,7 +91,7 @@ function showLogin(container: HTMLElement) {
 
 function showTests(
   container: HTMLElement,
-  adapter: typeof SASjs,
+  adapter: SASjs,
   config: ConfigWithCredentials
 ) {
   const configTyped = config as {

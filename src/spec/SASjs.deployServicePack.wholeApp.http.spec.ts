@@ -4,8 +4,6 @@ import { Logger, LogLevel } from '@sasjs/utils/logger'
 import { ServerType } from '@sasjs/utils/types'
 import SASjs from '../SASjs'
 
-jest.unmock('axios')
-
 const rootId = '11111111-1111-4111-8111-111111111111'
 const parentId = '22222222-2222-4222-8222-222222222222'
 const binId = '33333333-3333-4333-8333-333333333333'

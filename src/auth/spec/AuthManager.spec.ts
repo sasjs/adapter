@@ -5,7 +5,12 @@
 import { AuthManager } from '../AuthManager'
 import * as dotenv from 'dotenv'
 import { ServerType } from '@sasjs/utils/types'
-import axios from 'axios'
+import { createMockHttpTransport } from '../../test/utils/mockHttpTransport'
+const mockedHttp = createMockHttpTransport()
+jest.mock('../../utils/createHttpClient', () => ({
+  ...jest.requireActual('../../utils/createHttpClient'),
+  createHttpClient: jest.fn(() => mockedHttp)
+}))
 import {
   mockedCurrentUserApi,
   mockLoginAuthoriseRequiredResponse
@@ -16,9 +21,6 @@ import * as verifySasViyaLoginModule from '../verifySasViyaLogin'
 import * as verifySas9LoginModule from '../verifySas9Login'
 import { RequestClient } from '../../request/RequestClient'
 import { getExpectedLogInSuccessHeader } from '../'
-
-jest.mock('axios')
-const mockedAxios = axios as jest.Mocked<typeof axios>
 
 describe('AuthManager', () => {
   const authCallback = jest.fn().mockImplementation(() => Promise.resolve())
@@ -140,7 +142,7 @@ describe('AuthManager', () => {
         })
       )
 
-      mockedAxios.post.mockImplementation(() =>
+      mockedHttp.post.mockImplementation(() =>
         Promise.resolve({ data: getExpectedLogInSuccessHeader() })
       )
 
@@ -155,7 +157,7 @@ describe('AuthManager', () => {
         password,
         name: 'test'
       })
-      expect(mockedAxios.post).toHaveBeenCalledWith(
+      expect(mockedHttp.post).toHaveBeenCalledWith(
         `/SASLogon/login`,
         loginParams,
         {
@@ -187,10 +189,10 @@ describe('AuthManager', () => {
         })
       )
 
-      mockedAxios.post.mockImplementation(() =>
+      mockedHttp.post.mockImplementation(() =>
         Promise.resolve({ data: getExpectedLogInSuccessHeader() })
       )
-      mockedAxios.get.mockImplementation(() => Promise.resolve({ status: 200 }))
+      mockedHttp.get.mockImplementation(() => Promise.resolve({ status: 200 }))
 
       const loginResponse = await authManager.logIn(userName, password)
 
@@ -203,7 +205,7 @@ describe('AuthManager', () => {
         password,
         name: 'test'
       })
-      expect(mockedAxios.post).toHaveBeenCalledWith(
+      expect(mockedHttp.post).toHaveBeenCalledWith(
         `/SASLogon/login`,
         loginParams,
         {
@@ -215,7 +217,7 @@ describe('AuthManager', () => {
         }
       )
       const casAuthenticationUrl = `${serverUrl}/SASStoredProcess/j_spring_cas_security_check`
-      expect(mockedAxios.get).toHaveBeenCalledWith(
+      expect(mockedHttp.get).toHaveBeenCalledWith(
         `/SASLogon/login?service=${casAuthenticationUrl}`,
         getHeadersJson
       )
@@ -237,7 +239,7 @@ describe('AuthManager', () => {
           loginForm: { name: 'test' }
         })
       )
-      mockedAxios.post.mockImplementation(() =>
+      mockedHttp.post.mockImplementation(() =>
         Promise.resolve({ data: 'Not Signed in' })
       )
 
@@ -252,7 +254,7 @@ describe('AuthManager', () => {
         password,
         name: 'test'
       })
-      expect(mockedAxios.post).toHaveBeenCalledWith(
+      expect(mockedHttp.post).toHaveBeenCalledWith(
         `/SASLogon/login`,
         loginParams,
         {
@@ -283,7 +285,7 @@ describe('AuthManager', () => {
           loginForm: { name: 'test' }
         })
       )
-      mockedAxios.post.mockImplementationOnce(() =>
+      mockedHttp.post.mockImplementationOnce(() =>
         Promise.resolve({
           data: mockLoginAuthoriseRequiredResponse,
           config: { url: 'https://test.com/SASLogon/login' },
@@ -291,7 +293,7 @@ describe('AuthManager', () => {
         })
       )
 
-      mockedAxios.get.mockImplementationOnce(() =>
+      mockedHttp.get.mockImplementationOnce(() =>
         Promise.resolve({
           data: mockLoginAuthoriseRequiredResponse
         })
@@ -528,14 +530,14 @@ describe('AuthManager', () => {
         requestClient,
         authCallback
       )
-      mockedAxios.get.mockImplementation(() =>
+      mockedHttp.get.mockImplementation(() =>
         Promise.resolve({ data: mockedCurrentUserApi(userName) })
       )
 
       const response = await authManager.checkSession()
       expect(response.isLoggedIn).toBeTruthy()
       expect(response.userName).toEqual(userName)
-      expect(mockedAxios.get).toHaveBeenNthCalledWith(
+      expect(mockedHttp.get).toHaveBeenNthCalledWith(
         1,
         `http://test-server.com/identities/users/@currentUser`,
         {
@@ -559,7 +561,7 @@ describe('AuthManager', () => {
         requestClient,
         authCallback
       )
-      mockedAxios.get.mockImplementation(() =>
+      mockedHttp.get.mockImplementation(() =>
         Promise.resolve({
           data: `"title":"Log Off ${fullname}","url":"javascript: clearFrame(\"/SASStoredProcess/do?_action=logoff\")"' })`
         })
@@ -569,7 +571,7 @@ describe('AuthManager', () => {
       expect(response.isLoggedIn).toBeTruthy()
       expect(response.userName).toEqual('')
       expect(response.userLongName).toEqual(fullname)
-      expect(mockedAxios.get).toHaveBeenNthCalledWith(
+      expect(mockedHttp.get).toHaveBeenNthCalledWith(
         1,
         `http://test-server.com/SASStoredProcess`,
         {
@@ -591,14 +593,14 @@ describe('AuthManager', () => {
         requestClient,
         authCallback
       )
-      mockedAxios.get
+      mockedHttp.get
         .mockImplementationOnce(() => Promise.resolve({ status: 401 }))
         .mockImplementation(() => Promise.resolve({}))
 
       const response = await authManager.checkSession()
       expect(response.isLoggedIn).toBeFalsy()
       expect(response.userName).toEqual('')
-      expect(mockedAxios.get).toHaveBeenNthCalledWith(
+      expect(mockedHttp.get).toHaveBeenNthCalledWith(
         1,
         `http://test-server.com/identities/users/@currentUser`,
         {
@@ -611,7 +613,7 @@ describe('AuthManager', () => {
           }
         }
       )
-      expect(mockedAxios.get).toHaveBeenNthCalledWith(
+      expect(mockedHttp.get).toHaveBeenNthCalledWith(
         2,
         `/SASLogon/logout.do?`,
         getHeadersJson

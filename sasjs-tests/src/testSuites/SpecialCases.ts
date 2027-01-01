@@ -1,6 +1,6 @@
 /* eslint-disable @typescript-eslint/no-unused-vars */
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import SASjs from '@sasjs/adapter'
+import type SASjs from '@sasjs/adapter'
 import type { TestSuite } from '../types'
 
 const specialCharData: any = {

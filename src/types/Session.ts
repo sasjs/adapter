@@ -1,5 +1,5 @@
 import { Link } from './Link'
-import { SessionManager } from '../SessionManager'
+import type { SessionManager } from '../SessionManager'
 
 export enum SessionState {
   Completed = 'completed',

@@ -1,13 +1,14 @@
 /** @jest-environment jsdom */
-import axios, { AxiosResponse, InternalAxiosRequestConfig } from 'axios'
 import { SasjsRequestClient } from '../request/SasjsRequestClient'
-import * as axiosFactory from '../utils/createAxiosInstance'
+import { HttpRequestConfig, HttpResponse } from '../types'
+import * as httpFactory from '../utils/createHttpClient'
 
-jest.unmock('axios')
+const getAuthHeader = (config: HttpRequestConfig) =>
+  httpFactory.getHeaderCI(config.headers || {}, 'authorization')
 
 describe('mock readiness credential provenance', () => {
   let release: (value: unknown) => void
-  let configs: InternalAxiosRequestConfig[]
+  let configs: HttpRequestConfig[]
 
   beforeEach(() => {
     configs = []
@@ -16,12 +17,14 @@ describe('mock readiness credential provenance', () => {
       release = resolve
     })
     jest
-      .spyOn(axiosFactory, 'createAxiosInstance')
-      .mockImplementation((baseURL) => {
-        const instance = axios.create({ baseURL })
-        instance.defaults.adapter = async (
-          config: InternalAxiosRequestConfig
-        ) => {
+      .spyOn(httpFactory, 'createHttpClient')
+      .mockImplementation((baseURL, httpsAgent, mockReadiness) => {
+        const client = new httpFactory.HttpTransport(
+          baseURL,
+          httpsAgent,
+          mockReadiness
+        )
+        client.defaults.adapter = async (config: HttpRequestConfig) => {
           configs.push(config)
           return {
             config,
@@ -29,9 +32,9 @@ describe('mock readiness credential provenance', () => {
             statusText: 'OK',
             headers: {},
             data: {}
-          } as AxiosResponse
+          } as HttpResponse
         }
-        return instance
+        return client
       })
   })
 
@@ -49,7 +52,7 @@ describe('mock readiness credential provenance', () => {
     const request = client.get('/SASjsApi/session', undefined)
     localStorage.setItem('accessToken', 'different')
     await request
-    expect(configs[0].headers.get('Authorization')).toBe('Bearer original')
+    expect(getAuthHeader(configs[0])).toBe('Bearer original')
   })
 
   it('keeps each concurrent request bound to the token assembled for it', async () => {
@@ -65,12 +68,10 @@ describe('mock readiness credential provenance', () => {
     localStorage.setItem('accessToken', 'later')
     release({})
     await Promise.all([first, second, anonymous])
-    const headers = (url: string) => configs.find((c) => c.url === url)!.headers
-    expect(headers('/SASjsApi/first').get('Authorization')).toBe('Bearer first')
-    expect(headers('/SASjsApi/second').get('Authorization')).toBe(
-      'Bearer second'
-    )
-    expect(headers('/SASjsApi/anonymous').has('Authorization')).toBe(false)
+    const configFor = (url: string) => configs.find((c) => c.url === url)!
+    expect(getAuthHeader(configFor('/SASjsApi/first'))).toBe('Bearer first')
+    expect(getAuthHeader(configFor('/SASjsApi/second'))).toBe('Bearer second')
+    expect(getAuthHeader(configFor('/SASjsApi/anonymous'))).toBeUndefined()
   })
 
   it.each(['get', 'post', 'put', 'patch'])(
@@ -96,7 +97,7 @@ describe('mock readiness credential provenance', () => {
       localStorage.setItem('accessToken', 'later')
       release({})
       await request
-      expect(configs[0].headers.get('Authorization')).toBe('Bearer override')
+      expect(getAuthHeader(configs[0])).toBe('Bearer override')
     }
   )
 
@@ -116,34 +117,42 @@ describe('mock readiness credential provenance', () => {
     localStorage.setItem('accessToken', 'later')
     release({})
     await request
-    expect(configs[0].headers.get('Authorization')).toBe('Bearer settings')
+    expect(getAuthHeader(configs[0])).toBe('Bearer settings')
   })
 
   it('preserves an interceptor value even if it is ejected while readiness is pending', async () => {
     localStorage.setItem('accessToken', 'old')
     const client = new SasjsRequestClient(location.origin)
-    const axiosClient = (client as any).httpClient
-    const id = axiosClient.interceptors.request.use(
-      (config: InternalAxiosRequestConfig) => {
-        config.headers.set('Authorization', 'Bearer old')
+    const httpClient = (client as any).httpClient
+    const id = httpClient.interceptors.request.use(
+      (config: HttpRequestConfig) => {
+        httpFactory.setHeaderCI(
+          config.headers || {},
+          'Authorization',
+          'Bearer old'
+        )
         return config
       }
     )
     const request = client.get('/SASjsApi/session', undefined)
     await new Promise((resolve) => setTimeout(resolve, 0))
-    axiosClient.interceptors.request.eject(id)
+    httpClient.interceptors.request.eject(id)
     localStorage.setItem('accessToken', 'new')
     release({})
     await request
-    expect(configs[0].headers.get('Authorization')).toBe('Bearer old')
+    expect(getAuthHeader(configs[0])).toBe('Bearer old')
   })
 
   it('preserves an interceptor explicitly selecting the original token', async () => {
     localStorage.setItem('accessToken', 'old')
     const client = new SasjsRequestClient(location.origin)
     ;(client as any).httpClient.interceptors.request.use(
-      (config: InternalAxiosRequestConfig) => {
-        config.headers.set('Authorization', 'Bearer old')
+      (config: HttpRequestConfig) => {
+        httpFactory.setHeaderCI(
+          config.headers || {},
+          'Authorization',
+          'Bearer old'
+        )
         return config
       }
     )
@@ -152,15 +161,19 @@ describe('mock readiness credential provenance', () => {
     localStorage.setItem('accessToken', 'new')
     release({})
     await request
-    expect(configs[0].headers.get('Authorization')).toBe('Bearer old')
+    expect(getAuthHeader(configs[0])).toBe('Bearer old')
   })
 
-  it('preserves authorization supplied by an Axios request interceptor', async () => {
+  it('preserves authorization supplied by a request interceptor', async () => {
     localStorage.setItem('accessToken', 'old')
     const client = new SasjsRequestClient(location.origin)
     ;(client as any).httpClient.interceptors.request.use(
-      (config: InternalAxiosRequestConfig) => {
-        config.headers.set('Authorization', 'Bearer interceptor')
+      (config: HttpRequestConfig) => {
+        httpFactory.setHeaderCI(
+          config.headers || {},
+          'Authorization',
+          'Bearer interceptor'
+        )
         return config
       }
     )
@@ -169,6 +182,6 @@ describe('mock readiness credential provenance', () => {
     localStorage.setItem('accessToken', 'new')
     release({})
     await request
-    expect(configs[0].headers.get('Authorization')).toBe('Bearer interceptor')
+    expect(getAuthHeader(configs[0])).toBe('Bearer interceptor')
   })
 })

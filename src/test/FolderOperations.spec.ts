@@ -1,8 +1,11 @@
+import { createMockHttpTransport } from './utils/mockHttpTransport'
+const mockedHttp = createMockHttpTransport()
+jest.mock('../utils/createHttpClient', () => ({
+  ...jest.requireActual('../utils/createHttpClient'),
+  createHttpClient: jest.fn(() => mockedHttp)
+}))
 import { RequestClient } from '../request/RequestClient'
 import { SASViyaApiClient } from '../SASViyaApiClient'
-import axios from 'axios'
-jest.mock('axios')
-const mockedAxios = axios as jest.Mocked<typeof axios>
 
 describe('FolderOperations', () => {
   const sasViyaApiClient = new SASViyaApiClient(
@@ -58,11 +61,11 @@ describe('FolderOperations', () => {
 })
 
 const mockFetchResponse = (targetFolderExists: boolean) => {
-  mockedAxios.patch.mockImplementation((url: any, request: any) => {
+  mockedHttp.patch.mockImplementation((url: any, request: any) => {
     return Promise.resolve({ status: 200, data: { folder: request } })
   })
 
-  mockedAxios.get.mockImplementation((url: any, request: any) => {
+  mockedHttp.get.mockImplementation((url: any) => {
     if (!targetFolderExists && url.includes('newName')) {
       return Promise.resolve(undefined)
     }
