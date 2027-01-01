@@ -1,54 +1,194 @@
 // Real Chromium regression checks against the compiled browser ESM build.
-// Usage: node scripts/review-fetch-browser.cjs [cors|charset|all]
+// Usage: CHROMIUM=/path/to/chrome node scripts/check-fetch-browser.cjs [cors|charset|all]
 const assert = require('node:assert/strict')
 const http = require('node:http')
 const fs = require('node:fs')
+const os = require('node:os')
 const path = require('node:path')
-const { spawn, execFileSync } = require('node:child_process')
+const { spawn } = require('node:child_process')
 const { once } = require('node:events')
-const webpack = require('webpack')
 
 const repo = path.resolve(__dirname, '..')
-const scratch = fs.mkdtempSync(
-  path.join(process.env.TMPDIR || repo, 'review-fetch-browser-')
-)
+const scratch =
+  require.main === module
+    ? fs.mkdtempSync(path.join(os.tmpdir(), 'check-fetch-browser-'))
+    : undefined
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 const mode = process.argv[2] || 'all'
-let browser, ws, web, api
+let browser, ws, web, api, activeChild
+let interrupted
+let interrupt
+const interruption = new Promise((resolve) => {
+  interrupt = resolve
+})
+if (require.main === module) {
+  for (const signal of ['SIGINT', 'SIGTERM']) {
+    process.on(signal, () => {
+      if (interrupted) return
+      interrupted = signal
+      interrupt()
+    })
+  }
+}
+
+function checkInterrupted() {
+  if (interrupted) throw Error(`Interrupted by ${interrupted}`)
+}
+
+function runChild(file, args) {
+  checkInterrupted()
+  return new Promise((resolve, reject) => {
+    const child = spawn(file, args, { cwd: repo, stdio: 'inherit' })
+    activeChild = child
+    child.once('error', reject)
+    child.once('exit', (code, signal) => {
+      if (activeChild === child) activeChild = undefined
+      if (code === 0) resolve()
+      else reject(Error(`${file} failed (${signal || code})`))
+    })
+  })
+}
+
+async function stopChild(child, signal = 'SIGTERM') {
+  if (
+    !child ||
+    !child.pid ||
+    child.exitCode !== null ||
+    child.signalCode !== null
+  )
+    return
+  const exited = once(child, 'exit').catch(() => {})
+  child.kill(signal)
+  // Escalate if a subprocess ignores termination; do not leave cleanup hanging.
+  const timer = setTimeout(() => child.kill('SIGKILL'), 2000)
+  try {
+    await exited
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+async function stopBrowser(child) {
+  if (!child || !child.pid) return
+  if (process.platform === 'win32') return stopChild(child)
+  // Chromium owns this new process group. Do not stop when its leader exits:
+  // renderer/zygote descendants can still be writing the profile.
+  const signalGroup = (signal) => {
+    try {
+      process.kill(-child.pid, signal)
+      return true
+    } catch (err) {
+      if (err.code === 'ESRCH') return false
+      throw err
+    }
+  }
+  const exited =
+    child.exitCode !== null || child.signalCode !== null
+      ? Promise.resolve()
+      : once(child, 'exit').catch(() => {})
+  signalGroup('SIGTERM')
+  for (let i = 0; i < 40; i++) {
+    await sleep(50)
+    if (!signalGroup(0)) {
+      await exited
+      return
+    }
+  }
+  signalGroup('SIGKILL')
+  await exited
+  // Let killed processes close file handles before removing the profile.
+  for (let i = 0; i < 20; i++) {
+    await sleep(50)
+    if (!signalGroup(0)) break
+  }
+}
+
+function createCdp(ws, { commandTimeoutMs = 15000 } = {}) {
+  let id = 0
+  const pending = new Map()
+  let disconnectError
+  const disconnect = () => {
+    disconnectError ||= Error('CDP WebSocket disconnected')
+    for (const { reject, timer } of pending.values()) {
+      clearTimeout(timer)
+      reject(disconnectError)
+    }
+    pending.clear()
+  }
+  ws.addEventListener('close', disconnect)
+  ws.addEventListener('error', disconnect)
+  ws.onmessage = (e) => {
+    const m = JSON.parse(e.data)
+    if (pending.has(m.id)) {
+      const p = pending.get(m.id)
+      pending.delete(m.id)
+      clearTimeout(p.timer)
+      m.error ? p.reject(m.error) : p.resolve(m.result)
+    }
+  }
+  return (method, params = {}, sessionId) =>
+    new Promise((resolve, reject) => {
+      if (disconnectError || ws.readyState !== WebSocket.OPEN) {
+        return reject(disconnectError || Error('CDP WebSocket disconnected'))
+      }
+      const n = ++id
+      const timer = setTimeout(() => {
+        pending.delete(n)
+        reject(Error(`CDP ${method} timed out after ${commandTimeoutMs}ms`))
+      }, commandTimeoutMs)
+      pending.set(n, { resolve, reject, timer })
+      try {
+        ws.send(JSON.stringify({ id: n, method, params, sessionId }))
+      } catch (err) {
+        clearTimeout(timer)
+        pending.delete(n)
+        reject(err)
+      }
+    })
+}
 
 async function main() {
+  assert.ok(['cors', 'charset', 'all'].includes(mode), `Unknown mode: ${mode}`)
   const out = path.join(scratch, 'esm')
-  execFileSync(
-    path.join(repo, 'node_modules/.bin/tsc'),
-    ['-p', 'tsconfig.esm-browser.json', '--outDir', out],
-    { cwd: repo, stdio: 'inherit' }
-  )
-  execFileSync(
-    process.execPath,
-    ['scripts/finalize-esm.mjs', out, '--browser'],
-    { cwd: repo, stdio: 'inherit' }
-  )
+  await runChild(path.join(repo, 'node_modules/.bin/tsc'), [
+    '-p',
+    'tsconfig.esm-browser.json',
+    '--outDir',
+    out
+  ])
+  await runChild(process.execPath, [
+    'scripts/finalize-esm.mjs',
+    out,
+    '--browser'
+  ])
   const entry = path.join(scratch, 'entry.mjs')
   fs.writeFileSync(
     entry,
-    `import SASjs from ${JSON.stringify(path.join(out, 'index.mjs'))};\nimport { createHttpClient } from ${JSON.stringify(path.join(out, 'utils/createHttpClient.mjs'))};\nwindow.reviewAdapter = { SASjs, createHttpClient };\n`
+    `import SASjs from ${JSON.stringify(path.join(out, 'index.mjs'))};\nimport { createHttpClient } from ${JSON.stringify(path.join(out, 'utils/createHttpClient.mjs'))};\nwindow.testAdapter = { SASjs, createHttpClient };\n`
   )
-  await new Promise((resolve, reject) =>
-    webpack(
-      {
-        mode: 'production',
-        target: 'web',
-        entry,
-        output: { path: scratch, filename: 'bundle.js' },
-        optimization: { minimize: false },
-        resolve: { modules: [path.join(repo, 'node_modules'), 'node_modules'] }
-      },
-      (err, stats) =>
-        err || stats.hasErrors()
-          ? reject(err || Error(stats.toString({ errors: true })))
-          : resolve()
-    )
-  )
+  await runChild(process.execPath, [
+    '-e',
+    `
+    const webpack = require('webpack')
+    const path = require('node:path')
+    const [entry, scratch, repo] = process.argv.slice(1)
+    webpack({
+      mode: 'production', target: 'web', entry,
+      output: { path: scratch, filename: 'bundle.js' },
+      optimization: { minimize: false },
+      resolve: { modules: [path.join(repo, 'node_modules'), 'node_modules'] }
+    }, (err, stats) => {
+      if (err || stats.hasErrors()) {
+        console.error(err || Error(stats.toString({ errors: true })))
+        process.exitCode = 1
+      }
+    })
+  `,
+    entry,
+    scratch,
+    repo
+  ])
+  checkInterrupted()
 
   const requests = []
   api = http.createServer((req, res) => {
@@ -88,6 +228,7 @@ async function main() {
   })
   api.listen(0, '127.0.0.1')
   await once(api, 'listening')
+  checkInterrupted()
   const apiUrl = `http://127.0.0.1:${api.address().port}`
   const fixtures = {
     latin1: [
@@ -191,22 +332,40 @@ async function main() {
   })
   web.listen(0, '127.0.0.1')
   await once(web, 'listening')
+  checkInterrupted()
+  // Work in the private temp directory so Chromium's separate socket directory
+  // is removed with the profile. A relative TMPDIR also avoids long Unix socket
+  // paths when the parent temporary directory has a long absolute path.
+  const browserTemp = path.join(scratch, 'tmp')
+  fs.mkdirSync(browserTemp)
   const profile = path.join(scratch, 'profile')
   browser = spawn(
     process.env.CHROMIUM || '/usr/bin/chromium',
     [
       '--headless=new',
-      '--no-sandbox',
       '--disable-gpu',
       '--disable-dev-shm-usage',
       '--remote-debugging-port=0',
       `--user-data-dir=${profile}`,
       'about:blank'
     ],
-    { stdio: 'ignore' }
+    {
+      stdio: 'ignore',
+      cwd: browserTemp,
+      detached: process.platform !== 'win32',
+      env: { ...process.env, TMPDIR: '.', TMP: '.', TEMP: '.' }
+    }
   )
+  browser.once('error', () => {})
+  try {
+    await once(browser, 'spawn')
+  } catch (err) {
+    browser = undefined
+    throw Error(`Cannot launch Chromium: ${err.message}`)
+  }
   let port
   for (let i = 0; i < 200 && !port; i++) {
+    checkInterrupted()
     try {
       port = Number(
         fs
@@ -214,31 +373,18 @@ async function main() {
           .split('\n')[0]
       )
     } catch {
-      await sleep(50)
+      // The port file may not exist yet.
     }
+    if (!port) await sleep(50)
   }
   if (!port) throw Error('Chromium did not start')
   const version = await (
     await fetch(`http://127.0.0.1:${port}/json/version`)
   ).json()
+  checkInterrupted()
   ws = new WebSocket(version.webSocketDebuggerUrl)
   await once(ws, 'open')
-  let id = 0
-  const pending = new Map()
-  ws.onmessage = (e) => {
-    const m = JSON.parse(e.data)
-    if (pending.has(m.id)) {
-      const p = pending.get(m.id)
-      pending.delete(m.id)
-      m.error ? p.reject(m.error) : p.resolve(m.result)
-    }
-  }
-  const send = (method, params = {}, sessionId) =>
-    new Promise((resolve, reject) => {
-      const n = ++id
-      pending.set(n, { resolve, reject })
-      ws.send(JSON.stringify({ id: n, method, params, sessionId }))
-    })
+  const send = createCdp(ws)
   const { targetId } = await send('Target.createTarget', { url: 'about:blank' })
   const { sessionId } = await send('Target.attachToTarget', {
     targetId,
@@ -264,7 +410,7 @@ async function main() {
   let ready = false
   for (let i = 0; i < 200 && !ready; i++) {
     ready = await ev(
-      'document.readyState === "complete" && !!window.reviewAdapter'
+      'document.readyState === "complete" && !!window.testAdapter'
     )
     if (!ready) await sleep(50)
   }
@@ -273,7 +419,7 @@ async function main() {
     requests.length = 0
     const result = await ev(`(async () => {
       localStorage.setItem('accessToken', 'test-access'); localStorage.setItem('refreshToken', 'test-refresh');
-      const client = new reviewAdapter.SASjs({serverUrl:${JSON.stringify(apiUrl)},serverType:'SASVIYA'});
+      const client = new testAdapter.SASjs({serverUrl:${JSON.stringify(apiUrl)},serverType:'SASVIYA'});
       try { return { contexts: await client.getComputeContexts(), access: localStorage.getItem('accessToken'), refresh: localStorage.getItem('refreshToken') }; }
       catch(e) { return {error: {name:e.name,message:e.message}, access: localStorage.getItem('accessToken'), refresh: localStorage.getItem('refreshToken')}; }
     })()`)
@@ -289,7 +435,7 @@ async function main() {
     console.log('PASS CORS bodyless GET preserves auth and sends no preflight')
     requests.length = 0
     const variants = await ev(`(async () => {
-      const client = reviewAdapter.createHttpClient(${JSON.stringify(apiUrl)});
+      const client = testAdapter.createHttpClient(${JSON.stringify(apiUrl)});
       const head = await client.request({url:'/head', method:'HEAD', headers:{'cOnTeNt-TyPe':'application/json'}});
       const post = await client.post('/post', undefined, {headers:{'Content-Type':'application/json'}});
       const explicit = await client.post('/allowed', {x:1}, {headers:{'content-type':'application/json'}});
@@ -314,7 +460,7 @@ async function main() {
   }
   if (mode === 'charset' || mode === 'all') {
     const results = await ev(`(async () => {
-      const client = reviewAdapter.createHttpClient(location.origin);
+      const client = testAdapter.createHttpClient(location.origin);
       const xhr = (url, type) => new Promise((resolve, reject) => { const x = new XMLHttpRequest(); x.open('GET', url); if (type) x.responseType = type; x.onload = () => resolve(x.responseText); x.onerror = reject; x.send(); });
       const out = {};
       for (const name of ${JSON.stringify(Object.keys(fixtures))}) {
@@ -325,7 +471,7 @@ async function main() {
     })()`)
     assert.equal(results.latin1.xhr, '{"value":"café"}')
     const sasJob = await ev(`(async () => {
-      try { return await new reviewAdapter.SASjs({serverUrl:${JSON.stringify(apiUrl)},serverType:'SAS9'}).request('test',null) }
+      try { return await new testAdapter.SASjs({serverUrl:${JSON.stringify(apiUrl)},serverType:'SAS9'}).request('test',null) }
       catch (e) { return {error: {name:e.name, message:e.message}} }
     })()`)
     assert.deepEqual(
@@ -351,17 +497,18 @@ async function main() {
     )
   }
 }
-main()
-  .catch((err) => {
-    console.error(err)
-    process.exitCode = 1
-  })
-  .finally(async () => {
-    if (ws) ws.close()
-    if (browser) {
-      browser.kill()
-      if (browser.exitCode === null) await once(browser, 'exit')
+async function run() {
+  try {
+    await Promise.race([main(), interruption])
+  } catch (err) {
+    if (!interrupted) {
+      console.error(err)
+      process.exitCode = 1
     }
+  } finally {
+    await stopChild(activeChild, interrupted || 'SIGTERM')
+    if (ws) ws.close()
+    await stopBrowser(browser)
     if (web) {
       web.closeAllConnections()
       await new Promise((r) => web.close(r))
@@ -371,4 +518,18 @@ main()
       await new Promise((r) => api.close(r))
     }
     fs.rmSync(scratch, { recursive: true, force: true })
+    if (interrupted) {
+      const signal = interrupted
+      process.removeAllListeners(signal)
+      process.kill(process.pid, signal)
+    }
+  }
+}
+if (require.main === module) {
+  run().catch((err) => {
+    console.error(err)
+    process.exitCode = 1
   })
+} else {
+  module.exports = { createCdp }
+}

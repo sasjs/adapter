@@ -1,4 +1,8 @@
-import { HttpError, HttpRequestConfig } from '../types/RequestClient'
+import {
+  HttpError,
+  HttpRequestConfig,
+  HttpParamsSerializerOptions
+} from '../types/RequestClient'
 import { MockReadinessError } from '../types/errors/MockReadinessError'
 
 export interface MockReadiness {
@@ -25,6 +29,169 @@ export const combineUrls = (baseURL?: string, url?: string): string => {
   return `${stripTrailingSlashes(baseURL)}/${stripLeadingSlashes(url)}`
 }
 
+type SerializerOptions = HttpParamsSerializerOptions
+
+// Match the former Axios default query format without a Node-only dependency.
+const serializeParams = (
+  params: Record<string, any>,
+  options?: SerializerOptions
+): string => {
+  if (Object.prototype.toString.call(params) === '[object URLSearchParams]')
+    return params.toString()
+
+  const pairs: string[] = []
+  const ancestors = new Set<object>()
+  const encodeDefault = (value: unknown) =>
+    encodeURIComponent(String(value))
+      .replace(/%3A/gi, ':')
+      .replace(/%24/g, '$')
+      .replace(/%2C/gi, ',')
+      .replace(/%20/g, '+')
+  // Axios passes its form-style fallback as the second argument to encode.
+  const encodeFallback = (value: unknown) =>
+    encodeURIComponent(String(value)).replace(/[!'()~]|%20/g, (match) => {
+      const substitutions: Record<string, string> = {
+        '!': '%21',
+        "'": '%27',
+        '(': '%28',
+        ')': '%29',
+        '~': '%7E',
+        '%20': '+'
+      }
+      return substitutions[match]
+    })
+  const customEncode =
+    options && Object.prototype.hasOwnProperty.call(options, 'encode')
+      ? options.encode
+      : undefined
+  const indexes =
+    options && Object.prototype.hasOwnProperty.call(options, 'indexes')
+      ? options.indexes
+      : undefined
+  const encode = customEncode
+    ? (value: any) => customEncode(value, encodeFallback)
+    : encodeDefault
+  const visitable = (value: any): boolean => {
+    if (!value || typeof value !== 'object') return false
+    if (Array.isArray(value)) return true
+    const proto = Object.getPrototypeOf(value)
+    return (
+      (proto === null ||
+        proto === Object.prototype ||
+        Object.getPrototypeOf(proto) === null) &&
+      !Object.prototype.hasOwnProperty.call(value, Symbol.toStringTag) &&
+      !Object.prototype.hasOwnProperty.call(value, Symbol.iterator)
+    )
+  }
+  const append = (key: string, value: any) => {
+    const converted =
+      Object.prototype.toString.call(value) === '[object Date]'
+        ? value.toISOString()
+        : value
+    pairs.push(`${encode(key)}=${encode(converted)}`)
+  }
+  const removeBrackets = (key: string) =>
+    key.endsWith('[]') ? key.slice(0, -2) : key
+  const renderKey = (path: string[], key: string) =>
+    path.length
+      ? path
+          .concat(key)
+          .map((part, i) =>
+            i ? `[${removeBrackets(part)}]` : removeBrackets(part)
+          )
+          .join('')
+      : key
+  const build = (value: any, path: string[], depth: number) => {
+    if (depth > 100) throw new Error('Query parameters are too deeply nested')
+    if (ancestors.has(value))
+      throw new Error(`Circular reference detected in ${path.join('.')}`)
+    ancestors.add(value)
+    for (const rawKey of Object.keys(value)) {
+      const item = value[rawKey]
+      if (item === null || item === undefined) continue
+      const key = rawKey.trim()
+      if (!path.length && typeof item === 'object') {
+        if (key.endsWith('{}')) {
+          append(key, JSON.stringify(item))
+          continue
+        }
+        // Only expand dense own array-like indexes. Iterating a claimed length
+        // before validating it would let an untrusted input exhaust resources.
+        let arrayItems: any[] | undefined
+        if (Array.isArray(item)) {
+          if (
+            key.endsWith('[]') ||
+            !Object.keys(item).some((name) => {
+              const index = Number(name)
+              return (
+                Number.isInteger(index) &&
+                index >= 0 &&
+                index < item.length &&
+                String(index) === name &&
+                visitable(item[index])
+              )
+            })
+          )
+            arrayItems = item
+        } else if (key.endsWith('[]')) {
+          const length = item.length
+          if (
+            Number.isSafeInteger(length) &&
+            length >= 0 &&
+            length <= 0xffffffff
+          ) {
+            const indexKeys = Object.getOwnPropertyNames(item).filter(
+              (name) => {
+                const index = Number(name)
+                return (
+                  Number.isInteger(index) &&
+                  index >= 0 &&
+                  index < length &&
+                  String(index) === name
+                )
+              }
+            )
+            if (indexKeys.length === length) {
+              arrayItems = indexKeys.map((name) => item[name])
+            }
+          }
+        }
+        if (arrayItems) {
+          // Iterate present indexes only, so sparse arrays with huge lengths
+          // cannot force a scan proportional to their claimed length.
+          for (const name of Object.keys(arrayItems)) {
+            const i = Number(name)
+            if (
+              !Number.isInteger(i) ||
+              i < 0 ||
+              i >= arrayItems.length ||
+              String(i) !== name
+            )
+              continue
+            const element = arrayItems[i]
+            if (element !== null && element !== undefined) {
+              const baseKey = removeBrackets(key)
+              const arrayKey =
+                indexes === true
+                  ? `${baseKey}[${i}]`
+                  : indexes === null
+                    ? baseKey
+                    : `${baseKey}[]`
+              append(arrayKey, element)
+            }
+          }
+          continue
+        }
+      }
+      if (visitable(item)) build(item, path.concat(rawKey), depth + 1)
+      else append(renderKey(path, key), item)
+    }
+    ancestors.delete(value)
+  }
+  build(params, [], 0)
+  return pairs.join('&')
+}
+
 export const resolveRequestUrl = (config: HttpRequestConfig): string => {
   const combined =
     config.allowAbsoluteUrls === false && config.baseURL
@@ -33,19 +200,36 @@ export const resolveRequestUrl = (config: HttpRequestConfig): string => {
 
   if (!config.params) return combined
 
-  const query = config.paramsSerializer?.serialize
-    ? config.paramsSerializer.serialize(config.params)
-    : (() => {
-        const sp = new URLSearchParams()
-        for (const [key, val] of Object.entries(config.params)) {
-          if (val === undefined || val === null) continue
-          sp.append(key, String(val))
-        }
-        return sp.toString()
-      })()
+  const serializer = (
+    Object.prototype.hasOwnProperty.call(config, 'paramsSerializer')
+      ? config.paramsSerializer
+      : undefined
+  ) as
+    | SerializerOptions
+    | ((params: Record<string, any>, options: SerializerOptions) => string)
+    | undefined
+  const options: SerializerOptions | undefined =
+    typeof serializer === 'function' ? { serialize: serializer } : serializer
+  // Allow explicitly supplied prototype methods, but never read a method
+  // inherited from the root Object.prototype (including another realm's).
+  let owner: any = options
+  while (owner && !Object.prototype.hasOwnProperty.call(owner, 'serialize')) {
+    const parent = Object.getPrototypeOf(owner)
+    owner = parent && Object.getPrototypeOf(parent) !== null ? parent : null
+  }
+  const serialize = owner ? options!.serialize : undefined
+  const query = serialize
+    ? serialize.call(
+        typeof serializer === 'function' ? undefined : options,
+        config.params,
+        options as SerializerOptions
+      )
+    : serializeParams(config.params, options)
 
   if (!query) return combined
-  return `${combined}${combined.includes('?') ? '&' : '?'}${query}`
+  const hash = combined.indexOf('#')
+  const withoutHash = hash < 0 ? combined : combined.slice(0, hash)
+  return `${withoutHash}${withoutHash.includes('?') ? '&' : '?'}${query}`
 }
 
 export const captureMockReadiness = (): MockReadiness | undefined => {

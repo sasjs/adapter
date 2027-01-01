@@ -465,7 +465,7 @@ export class HttpTransport {
       headers: {},
       xsrfCookieName: 'XSRF-TOKEN',
       xsrfHeaderName: 'X-XSRF-TOKEN',
-      validateStatus: (status) => status >= 200 && status <= 401
+      validateStatus: (status) => status >= 200 && status < 300
     }
     this.interceptors = {
       request: {
@@ -509,68 +509,68 @@ export class HttpTransport {
       headers: mergedHeaders
     }
 
-    for (const interceptor of this.requestInterceptors.values()) {
-      config = await interceptor(config)
-    }
+    const dispatch = async (): Promise<HttpResponse<T>> => {
+      for (const interceptor of this.requestInterceptors.values()) {
+        config = await interceptor(config)
+      }
 
-    // Freeze payload and XSRF token synchronously before any readiness wait.
-    const headers = { ...(config.headers || {}) }
-    config.headers = headers
+      // Freeze payload and XSRF token synchronously before any readiness wait.
+      const headers = { ...(config.headers || {}) }
+      config.headers = headers
 
-    const xsrfHeaderName = config.xsrfHeaderName || 'X-XSRF-TOKEN'
-    const xsrfCookieName = config.xsrfCookieName || 'XSRF-TOKEN'
-    const capturedXsrfCookie =
-      typeof document !== 'undefined' &&
-      config.withXSRFToken !== false &&
-      !getHeaderCI(headers, xsrfHeaderName)
-        ? readBrowserXsrfCookie(xsrfCookieName)
-        : undefined
-    const initialOrigin =
-      typeof document !== 'undefined'
-        ? (() => {
-            try {
-              return new URL(
-                resolveRequestUrl({ ...config, params: null }),
-                document.baseURI
-              ).origin
-            } catch {
-              return undefined
-            }
-          })()
-        : undefined
+      const xsrfHeaderName = config.xsrfHeaderName || 'X-XSRF-TOKEN'
+      const xsrfCookieName = config.xsrfCookieName || 'XSRF-TOKEN'
+      const capturedXsrfCookie =
+        typeof document !== 'undefined' &&
+        config.withXSRFToken !== false &&
+        !getHeaderCI(headers, xsrfHeaderName)
+          ? readBrowserXsrfCookie(xsrfCookieName)
+          : undefined
+      const initialOrigin =
+        typeof document !== 'undefined'
+          ? (() => {
+              try {
+                return new URL(
+                  resolveRequestUrl({ ...config, params: null }),
+                  document.baseURI
+                ).origin
+              } catch {
+                return undefined
+              }
+            })()
+          : undefined
 
-    if (
-      config.transformRequest?.length ||
-      isMockTarget(this.mockReadiness, config) ||
-      (typeof URLSearchParams !== 'undefined' &&
-        config.data instanceof URLSearchParams) ||
-      (typeof config.data === 'string' &&
-        String(getHeaderCI(headers, 'content-type') || '').includes(
-          'application/json'
-        ))
-    ) {
-      config.data = snapshotPayloadBeforeWait(config.data, headers, config)
-    } else if (
-      config.data !== undefined &&
-      config.data !== null &&
-      typeof config.data === 'object' &&
-      !isNodeFormData(config.data) &&
-      !(typeof FormData !== 'undefined' && config.data instanceof FormData) &&
-      !(
-        typeof URLSearchParams !== 'undefined' &&
-        config.data instanceof URLSearchParams
-      ) &&
-      !(config.data instanceof ArrayBuffer) &&
-      !(typeof Blob !== 'undefined' && config.data instanceof Blob) &&
-      !(typeof Buffer !== 'undefined' && Buffer.isBuffer(config.data)) &&
-      !ArrayBuffer.isView(config.data)
-    ) {
-      config.data = snapshotPayloadBeforeWait(config.data, headers, config)
-    }
+      if (
+        config.transformRequest?.length ||
+        isMockTarget(this.mockReadiness, config) ||
+        (typeof URLSearchParams !== 'undefined' &&
+          config.data instanceof URLSearchParams) ||
+        (typeof config.data === 'string' &&
+          String(getHeaderCI(headers, 'content-type') || '').includes(
+            'application/json'
+          ))
+      ) {
+        config.data = snapshotPayloadBeforeWait(config.data, headers, config)
+      } else if (
+        config.data !== undefined &&
+        config.data !== null &&
+        typeof config.data === 'object' &&
+        !isNodeFormData(config.data) &&
+        !(typeof FormData !== 'undefined' && config.data instanceof FormData) &&
+        !(
+          typeof URLSearchParams !== 'undefined' &&
+          config.data instanceof URLSearchParams
+        ) &&
+        !(config.data instanceof ArrayBuffer) &&
+        !(typeof Blob !== 'undefined' && config.data instanceof Blob) &&
+        !(typeof Buffer !== 'undefined' && Buffer.isBuffer(config.data)) &&
+        !ArrayBuffer.isView(config.data)
+      ) {
+        config.data = snapshotPayloadBeforeWait(config.data, headers, config)
+      }
 
-    const mockTarget = isMockTarget(this.mockReadiness, config)
+      const mockTarget = isMockTarget(this.mockReadiness, config)
 
-    try {
       if (mockTarget) {
         await waitForMockReadiness(this.mockReadiness, config)
         if (config.signal?.aborted) {
@@ -616,9 +616,10 @@ export class HttpTransport {
           : targetUrl
       let response: HttpResponse<T>
 
-      if (typeof config.adapter === 'function') {
-        response = await config.adapter(config)
-      } else if (isNode() && config.adapter !== 'fetch') {
+      // A custom adapter owns settlement, just as it did under Axios.
+      if (typeof config.adapter === 'function') return config.adapter(config)
+
+      if (isNode() && config.adapter !== 'fetch') {
         response = await nodeHttpRequest(
           resolvedDispatchUrl,
           config,
@@ -628,32 +629,30 @@ export class HttpTransport {
         response = await fetchTransportRequest(resolvedDispatchUrl, config)
       }
 
-      const validateStatus =
-        config.validateStatus || this.defaults.validateStatus
+      const validateStatus = config.validateStatus
       if (validateStatus && !validateStatus(response.status)) {
         throw new HttpError(
           `Request failed with status code ${response.status}`,
-          response.status >= 500 ? 'ERR_BAD_RESPONSE' : 'ERR_BAD_REQUEST',
+          response.status >= 400 && response.status < 500
+            ? 'ERR_BAD_REQUEST'
+            : 'ERR_BAD_RESPONSE',
           config,
           response.request,
           response
         )
       }
 
-      for (const { onFulfilled } of this.responseInterceptors.values()) {
-        if (onFulfilled) response = await onFulfilled(response)
-      }
-
       return response
-    } catch (error: any) {
-      let currentError = error
-      for (const { onRejected } of this.responseInterceptors.values()) {
-        if (onRejected) {
-          currentError = await onRejected(currentError)
-        }
-      }
-      throw currentError
     }
+
+    let result: Promise<HttpResponse> = dispatch()
+    for (const {
+      onFulfilled,
+      onRejected
+    } of this.responseInterceptors.values()) {
+      result = result.then(onFulfilled, onRejected)
+    }
+    return result as Promise<HttpResponse<T>>
   }
 
   public get<T = any>(url: string, config: HttpRequestConfig = {}) {

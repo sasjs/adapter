@@ -1,0 +1,13 @@
+{
+  "extends": "./tsconfig.build.json",
+  "compilerOptions": {
+    "noEmit": true
+  },
+  "files": [
+    "src/spec/facade-assignability.typecheck.ts",
+    "src/types/Process.d.ts",
+    "src/types/system/global.d.ts"
+  ],
+  "include": [],
+  "exclude": []
+}

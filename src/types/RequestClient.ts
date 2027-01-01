@@ -7,6 +7,15 @@ export interface CookieJar {
   setCookieSync?(cookie: string, url: string): unknown
 }
 
+export interface HttpParamsSerializerOptions {
+  indexes?: boolean | null
+  encode?: (value: any, fallback: (value: any) => string) => string
+  serialize?: (
+    params: Record<string, any>,
+    options: HttpParamsSerializerOptions
+  ) => string
+}
+
 export interface HttpRequestConfig {
   url?: string
   method?: string
@@ -14,9 +23,12 @@ export interface HttpRequestConfig {
   headers?: Record<string, string | number>
   data?: any
   params?: Record<string, any> | null
-  paramsSerializer?: {
-    serialize?: (params: Record<string, any>) => string
-  }
+  paramsSerializer?:
+    | HttpParamsSerializerOptions
+    | ((
+        params: Record<string, any>,
+        options: HttpParamsSerializerOptions
+      ) => string)
   transformRequest?: Array<(data: any, headers?: any) => any>
   responseType?: 'json' | 'text' | 'arraybuffer' | 'blob'
   timeout?: number
@@ -26,7 +38,7 @@ export interface HttpRequestConfig {
   xsrfCookieName?: string
   xsrfHeaderName?: string
   signal?: AbortSignal
-  validateStatus?: (status: number) => boolean
+  validateStatus?: ((status: number) => boolean) | null
   fetchOptions?: RequestInit
   allowAbsoluteUrls?: boolean
   cookieJar?: CookieJar

@@ -616,7 +616,7 @@ HTTP Response (first 50 lines):
 ${resHeaders}${parsedResBody ? `\n\n${parsedResBody}` : ''}
 `)
 
-    return error
+    throw error
   }
 
   // Converts an array of strings into a single string with the following format:
@@ -649,12 +649,17 @@ ${resHeaders}${parsedResBody ? `\n\n${parsedResBody}` : ''}
    * @param errorCallBack - function that should be triggered on every HTTP response with the status different from 2**.
    */
   public enableVerboseMode = (
-    successCallBack = this.handleHttpResponse,
-    errorCallBack = this.handleHttpError
+    successCallBack: (response: HttpResponse) => HttpResponse = this
+      .handleHttpResponse,
+    errorCallBack: (error: HttpError) => HttpError = this.handleHttpError
   ) => {
     this.httpInterceptor = this.httpClient.interceptors.response.use(
       successCallBack,
-      errorCallBack
+      async (error) => {
+        // Verbose callbacks observe or transform failures, not recover them.
+        // Await also preserves a callback's own throw or rejected promise.
+        throw await errorCallBack(error)
+      }
     )
   }
 
@@ -950,6 +955,8 @@ ${resHeaders}${parsedResBody ? `\n\n${parsedResBody}` : ''}
         : undefined
 
     this.httpClient = createHttpClient(baseUrl, httpsAgent, this.mockReadiness)
+    this.httpClient.defaults.validateStatus = (status) =>
+      status >= 200 && status <= 401
   }
 }
 

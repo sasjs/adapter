@@ -3,6 +3,18 @@ import type Root from '../SASjs'
 import SASjsSas9 from '../entries/sas9'
 import SASjsViya from '../entries/viya'
 import SASjsServer from '../entries/server'
+import type { HttpRequestConfig } from '../types'
+
+const serializerFunction: HttpRequestConfig = {
+  paramsSerializer: (params, options) => `${params.value}-${options.indexes}`
+}
+const serializerOptions: HttpRequestConfig = {
+  paramsSerializer: {
+    indexes: true,
+    encode: (value, fallback) => fallback(value),
+    serialize: (params, options) => `${params.value}-${options.indexes}`
+  }
+}
 
 // These assignments must not rely on casts: a type-only root import must work
 // for dynamically selected platform facades without importing the root at runtime.

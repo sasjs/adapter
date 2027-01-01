@@ -193,7 +193,12 @@ Connection: close
       } as HttpError
 
       const requestClient = new RequestClient('')
-      requestClient['handleHttpError'](mockedHttpError)
+      try {
+        requestClient['handleHttpError'](mockedHttpError)
+        throw new Error('expected HTTP error to propagate')
+      } catch (error) {
+        expect(error).toBe(mockedHttpError)
+      }
 
       const noValueMessage = 'Not provided'
       const expectedLog = `HTTP Request (first 50 lines):
@@ -258,7 +263,12 @@ ${resHeaders[0]}: ${resHeaders[1]}${
       } as HttpError
 
       const requestClient = new RequestClient('')
-      requestClient['handleHttpError'](mockedHttpError)
+      try {
+        requestClient['handleHttpError'](mockedHttpError)
+        throw new Error('expected HTTP error to propagate')
+      } catch (error) {
+        expect(error).toBe(mockedHttpError)
+      }
 
       const noValueMessage = 'Not provided'
       const expectedLog = `HTTP Request (first 50 lines):
@@ -303,7 +313,12 @@ ${noValueMessage}
       } as HttpError
 
       const requestClient = new RequestClient('')
-      requestClient['handleHttpError'](mockedHttpError)
+      try {
+        requestClient['handleHttpError'](mockedHttpError)
+        throw new Error('expected HTTP error to propagate')
+      } catch (error) {
+        expect(error).toBe(mockedHttpError)
+      }
 
       const expectedLog = `HTTP Request (first 50 lines):
 ${reqHeaders}${requestClient['parseInterceptedBody'](reqData)}
@@ -349,7 +364,12 @@ ${resHeaders[0]}: ${resHeaders[1]}${
       } as HttpError
 
       const requestClient = new RequestClient('')
-      requestClient['handleHttpError'](mockedHttpError)
+      try {
+        requestClient['handleHttpError'](mockedHttpError)
+        throw new Error('expected HTTP error to propagate')
+      } catch (error) {
+        expect(error).toBe(mockedHttpError)
+      }
 
       const expectedLog = `HTTP Request (first 50 lines):
 ${reqHeaders}${requestClient['parseInterceptedBody'](reqData)}
@@ -380,7 +400,7 @@ ${resHeaders[0]}: ${resHeaders[1]}${
 
       expect(interceptorSpy).toHaveBeenCalledWith(
         requestClient['handleHttpResponse'],
-        requestClient['handleHttpError']
+        expect.any(Function)
       )
     })
 
@@ -406,7 +426,7 @@ ${resHeaders[0]}: ${resHeaders[1]}${
 
       expect(interceptorSpy).toHaveBeenCalledWith(
         successCallback,
-        failureCallback
+        expect.any(Function)
       )
     })
   })
